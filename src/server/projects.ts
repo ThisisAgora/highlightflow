@@ -78,6 +78,7 @@ function projectBase(c: Collection & { video: Video }) {
     youtubeId: c.video.youtubeId,
     title: c.title,
     description: c.description,
+    videoNotes: c.video.notes,
     videoTitle: c.video.title,
     channelName: c.video.channelName,
     thumbnailUrl: c.video.thumbnailUrl,
@@ -393,9 +394,13 @@ export async function saveProject(id: string, input: SaveProjectInput): Promise<
       previous.map((p) => p.momentId).filter((m) => !kept.has(m)),
     );
 
-    if (input.durationSeconds !== undefined) {
-      await tx.video.update({ where: { id: videoId }, data: { durationSeconds: input.durationSeconds } });
+    const videoChanges: Prisma.VideoUpdateInput = {};
+    if (input.durationSeconds !== undefined) videoChanges.durationSeconds = input.durationSeconds;
+    if (input.videoNotes !== undefined) {
+      const video = await tx.video.findUniqueOrThrow({ where: { id: videoId }, select: { notes: true } });
+      if (video.notes !== input.videoNotes) videoChanges.notes = input.videoNotes;
     }
+    if (Object.keys(videoChanges).length) await tx.video.update({ where: { id: videoId }, data: videoChanges });
 
     return tx.collection.update({
       where: { id },
@@ -507,6 +512,15 @@ async function collectionsHolding(tx: Tx, momentId: string): Promise<string[]> {
 
 async function touchCollections(tx: Tx, ids: readonly string[]) {
   if (ids.length) await tx.collection.updateMany({ where: { id: { in: [...ids] } }, data: { updatedAt: new Date() } });
+}
+
+/** Every tag in the library with how many moments use it, most used first — for suggestions. */
+export async function listTags(): Promise<{ name: string; count: number }[]> {
+  const tags = await prisma.tag.findMany({ include: { _count: { select: { moments: true } } } });
+  return tags
+    .map((t) => ({ name: t.name, count: t._count.moments }))
+    .filter((t) => t.count > 0)
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
 /* ------------------------------------------------------------------ */

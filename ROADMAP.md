@@ -2,12 +2,12 @@
 
 Agreed 2026-12-01 in a design interview ("grill-me").
 
-**Status:** Phase 0 done (git). Phase 1 done and merged (2026-12-01). Phase 2 built on branch `phase-2/data-model` (2026-12-01, app version 0.2.0). Phases 3–4 not started.
+**Status:** Phases 0–2 done and merged (2026-12-01). Phase 3 built on branch `phase-3/notes` (2026-12-01, app version 0.3.0). Phase 4 not started.
 
-Phase 2 notes for later phases:
+Notes for later phases:
 - Tags on a moment are listed alphabetically (the old JSON lists kept typing order).
-- A collection's description and a video's notes are stored and exported, but there's no UI to edit them yet (Phase 3).
-- Bookmarks can be made by clearing a highlight's end time in the edit form; the B hotkey comes in Phase 3.
+- The "pause while I write a bookmark note" choice is remembered per computer (browser storage), not in the library.
+- Video notes are saved with whichever project is open; two projects on the same video open at once would overwrite each other's video notes (last save wins).
 
 ## Goals and constraints
 

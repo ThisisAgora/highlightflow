@@ -124,6 +124,7 @@ npm start
    | `S`            | Mark start at the current time                      |
    | `E`            | Mark end                                            |
    | `A`            | Add highlight (uses "now" as the end if none marked) |
+   | `B`            | Drop a bookmark at the current time and type a note (video keeps playing unless "Pause while I write" is ticked) |
    | `N`            | Focus the highlight name field                      |
    | `Space` / `K`  | Play / pause                                        |
    | `←` / `→`      | Seek ±5 s                                           |
@@ -132,6 +133,12 @@ npm start
 
 3. **Organise**: edit title/times/notes/tags inline, drag the grip to reorder,
    delete with undo, and search titles, notes and tags (`#tag` matches tags only).
+   Notes are Markdown. Times such as `12:34` become links that jump the video, and
+   **Insert time** adds the current time. Tags suggest ones you've used before
+   (`Tab` takes the first suggestion), and `Ctrl+Enter` saves the edit. Clear the
+   End field to turn a clip into a bookmark.
+   The **Notebook** under the player holds notes on the whole video (shared by
+   every project on it) and a description of this project.
 4. **Play Highlights** plays every clip in order; ▶ on a card plays one clip.
 5. **Share** gives a read-only link: `/highlight/project/<shareId>`.
 

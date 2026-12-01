@@ -1,7 +1,7 @@
 "use client";
 
 import { forwardRef } from "react";
-import { ArrowLeftToLine, ArrowRightToLine, Plus, X } from "lucide-react";
+import { ArrowLeftToLine, ArrowRightToLine, BookmarkPlus, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
@@ -21,6 +21,10 @@ interface MarkerPanelProps {
   onClearEnd: () => void;
   onSeek: (seconds: number) => void;
   onAdd: () => void;
+  /** Drop a bookmark at the current time and start a note (B). */
+  onBookmark: () => void;
+  pauseOnBookmark: boolean;
+  onPauseOnBookmarkChange: (pause: boolean) => void;
 }
 
 function MarkerValue({
@@ -78,10 +82,13 @@ export const MarkerPanel = forwardRef<HTMLInputElement, MarkerPanelProps>(functi
     onClearEnd,
     onSeek,
     onAdd,
+    onBookmark,
+    pauseOnBookmark,
+    onPauseOnBookmarkChange,
   },
   nameRef,
 ) {
-  const previewEnd = markEnd ?? (markStart !== null ? Math.ceil(currentTime) : null);
+  const previewEnd = markEnd ?? (markStart !== null ? currentTime : null);
   const length = markStart !== null && previewEnd !== null && previewEnd > markStart ? previewEnd - markStart : null;
 
   return (
@@ -103,7 +110,26 @@ export const MarkerPanel = forwardRef<HTMLInputElement, MarkerPanelProps>(functi
             Mark End
             <Kbd>E</Kbd>
           </Button>
+          <Button
+            variant="outline"
+            onClick={onBookmark}
+            disabled={disabled}
+            title="Drop a bookmark at the current time and write a note"
+          >
+            <BookmarkPlus />
+            Bookmark
+            <Kbd>B</Kbd>
+          </Button>
         </div>
+        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            className="h-3.5 w-3.5 accent-primary"
+            checked={pauseOnBookmark}
+            onChange={(e) => onPauseOnBookmarkChange(e.target.checked)}
+          />
+          Pause while I write a bookmark note
+        </label>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <MarkerValue label="Start" value={markStart} onSeek={onSeek} onClear={onClearStart} />

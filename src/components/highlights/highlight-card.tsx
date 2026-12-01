@@ -1,6 +1,7 @@
 "use client";
 
-import { memo, type HTMLAttributes, type ReactNode } from "react";
+import { memo, useState, type HTMLAttributes, type ReactNode } from "react";
+import { NoteMarkdown } from "@/components/notes/note-markdown";
 import { GripVertical, Pencil, Play, Sparkles, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,6 +41,7 @@ export const HighlightCard = memo(function HighlightCard({
   onDelete,
 }: HighlightCardProps) {
   const color = highlightColor(position);
+  const [expanded, setExpanded] = useState(false);
   const bookmark = highlight.endTime === null;
 
   return (
@@ -111,9 +113,23 @@ export const HighlightCard = memo(function HighlightCard({
             </div>
 
             {highlight.notes && (
-              <p className="mt-2 line-clamp-3 whitespace-pre-line pl-4 text-xs leading-relaxed text-muted-foreground">
-                {highlight.notes}
-              </p>
+              <NoteMarkdown
+                text={highlight.notes}
+                onSeek={onSeek}
+                className={cn(
+                  "mt-2 pl-4 text-xs text-muted-foreground [&_*]:text-xs",
+                  !expanded && "max-h-32 overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent)]",
+                )}
+              />
+            )}
+            {highlight.notes.length > 280 && (
+              <button
+                type="button"
+                className="mt-1 pl-4 text-xs text-primary hover:underline"
+                onClick={() => setExpanded((v) => !v)}
+              >
+                {expanded ? "Show less" : "Show all notes"}
+              </button>
             )}
 
             {highlight.tags.length > 0 && (

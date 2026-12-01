@@ -25,7 +25,10 @@ export interface HighlightDTO extends EditableHighlight {
 interface ProjectBase {
   youtubeId: string;
   title: string;
+  /** Markdown: what this project/reel is about. */
   description: string;
+  /** Markdown: the user's notes about the whole video (shared by every project on it). */
+  videoNotes: string;
   videoTitle: string | null;
   channelName: string | null;
   thumbnailUrl: string | null;

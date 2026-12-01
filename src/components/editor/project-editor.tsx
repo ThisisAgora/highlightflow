@@ -20,12 +20,16 @@ import { ApiError, apiFetch } from "@/lib/api-client";
 import { formatTime, roundTenth } from "@/lib/time";
 import { createId } from "@/lib/utils";
 import type { ProjectDTO } from "@/types";
+import { VideoNotesPanel } from "@/components/notes/video-notes-panel";
 import { MarkerPanel } from "./marker-panel";
 import { editorReducer, initEditorState, type ProjectDraft } from "./project-reducer";
 import { SaveIndicator } from "./save-indicator";
 import { SaveProblemBanner } from "./save-problem-banner";
 import { ShareDialog } from "./share-dialog";
 import { ProjectTitleInput } from "./project-title-input";
+
+/** Remembered per computer: pause the video while writing a bookmark note. */
+const PAUSE_ON_BOOKMARK_KEY = "highlightflow.pauseOnBookmark";
 
 interface GeneratedHighlightResponse {
   highlights: { title: string; startTime: number; endTime: number; notes?: string; tags?: string[] }[];
@@ -62,6 +66,8 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
         method: "PUT",
         json: {
           title: d.title.trim() || "Untitled video",
+          description: d.description,
+          videoNotes: d.videoNotes,
           durationSeconds: d.durationSeconds ?? undefined,
           highlights: d.highlights,
           expectedUpdatedAt: overwriteNext.current ? undefined : serverUpdatedAt.current,
@@ -133,6 +139,41 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
     nameRef.current?.blur();
     toast.success(`Added “${title}”`, { description: `${formatTime(markStart)} – ${formatTime(end)}` });
   }, [controls, duration, highlights.length, markEnd, markStart, name]);
+
+  /* ---- Bookmarks (B) ---- */
+  const [pauseOnBookmark, setPauseOnBookmark] = useState(false);
+  useEffect(() => {
+    setPauseOnBookmark(window.localStorage.getItem(PAUSE_ON_BOOKMARK_KEY) === "1");
+  }, []);
+  const changePauseOnBookmark = useCallback((pause: boolean) => {
+    setPauseOnBookmark(pause);
+    window.localStorage.setItem(PAUSE_ON_BOOKMARK_KEY, pause ? "1" : "0");
+  }, []);
+
+  const [editRequest, setEditRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const dropBookmark = useCallback(() => {
+    if (!player.ready) return;
+    const t = roundTenth(controls.getCurrentTime());
+    const id = createId();
+    const title = name.trim() || `Bookmark at ${formatTime(t)}`;
+    dispatch({ type: "add", highlight: { id, title, startTime: t, endTime: null, notes: "", tags: [], source: "manual" } });
+    setName("");
+    if (pauseOnBookmark) controls.pause();
+    setEditRequest({ id, nonce: Date.now() });
+  }, [controls, name, pauseOnBookmark, player.ready]);
+
+  /* ---- Tag suggestions ---- */
+  const [libraryTags, setLibraryTags] = useState<string[]>([]);
+  useEffect(() => {
+    apiFetch<{ name: string }[]>("/api/tags")
+      .then((tags) => setLibraryTags(tags.map((t) => t.name)))
+      .catch(() => {}); // suggestions are a nicety; editing works without them
+  }, []);
+  const knownTags = useMemo(() => {
+    const seen = new Set(libraryTags.map((t) => t.toLowerCase()));
+    const fresh = highlights.flatMap((h) => h.tags).filter((t) => !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
+    return [...libraryTags, ...fresh];
+  }, [libraryTags, highlights]);
 
   /* ---- Highlight actions ---- */
   const { playOne, playAll: startReel } = playback;
@@ -228,6 +269,7 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
     s: markStartNow,
     e: markEndNow,
     a: addHighlight,
+    b: dropBookmark,
     space: controls.toggle,
     k: controls.toggle,
     arrowleft: () => controls.seekBy(-5),
@@ -288,13 +330,25 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
             onClearEnd={() => setMarkEnd(null)}
             onSeek={controls.seekTo}
             onAdd={addHighlight}
+            onBookmark={dropBookmark}
+            pauseOnBookmark={pauseOnBookmark}
+            onPauseOnBookmarkChange={changePauseOnBookmark}
           />
           <p className="hidden flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground md:flex">
             <span className="inline-flex items-center gap-1"><Kbd>Space</Kbd> play / pause</span>
             <span className="inline-flex items-center gap-1"><Kbd>←</Kbd><Kbd>→</Kbd> seek 5s</span>
+            <span className="inline-flex items-center gap-1"><Kbd>B</Kbd> bookmark + note</span>
             <span className="inline-flex items-center gap-1"><Kbd>N</Kbd> name</span>
             <span className="inline-flex items-center gap-1"><Kbd>Ctrl/⌘</Kbd><Kbd>S</Kbd> save</span>
           </p>
+          <VideoNotesPanel
+            videoNotes={draft.videoNotes}
+            description={draft.description}
+            getCurrentTime={controls.getCurrentTime}
+            onSeek={controls.seekTo}
+            onVideoNotesChange={(videoNotes) => dispatch({ type: "setVideoNotes", videoNotes })}
+            onDescriptionChange={(description) => dispatch({ type: "setDescription", description })}
+          />
         </section>
 
         <aside className="flex min-h-[420px] flex-col lg:sticky lg:top-[5.5rem] lg:h-[calc(100dvh-11rem)]">
@@ -303,6 +357,8 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
             activeId={activeId}
             canPlay={player.ready}
             duration={duration}
+            knownTags={knownTags}
+            editRequest={editRequest}
             headerActions={aiButton}
             getCurrentTime={controls.getCurrentTime}
             onPlay={playClip}
@@ -347,7 +403,8 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
         showLink={!desktop}
         shareId={project.shareId}
         title={draft.title}
-        description={project.description}
+        description={draft.description}
+        videoNotes={draft.videoNotes}
         youtubeId={project.youtubeId}
         videoTitle={project.videoTitle}
         channelName={project.channelName}

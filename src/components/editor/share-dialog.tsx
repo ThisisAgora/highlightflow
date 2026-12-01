@@ -29,6 +29,7 @@ interface ShareDialogProps {
   shareId: string;
   title: string;
   description: string;
+  videoNotes: string;
   youtubeId: string;
   videoTitle: string | null;
   channelName: string | null;

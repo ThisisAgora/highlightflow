@@ -4,6 +4,7 @@ import { useCallback } from "react";
 import Link from "next/link";
 import { ExternalLink, Eye, Plus } from "lucide-react";
 import { HighlightList } from "@/components/highlights/highlight-list";
+import { VideoNotesPanel } from "@/components/notes/video-notes-panel";
 import { Logo } from "@/components/logo";
 import { PlaybackControls } from "@/components/player/playback-controls";
 import { Timeline } from "@/components/player/timeline";
@@ -68,6 +69,12 @@ export function ProjectViewer({ project }: { project: PublicProjectDTO }) {
             currentTime={player.currentTime}
             segments={highlights}
             activeId={activeId}
+            onSeek={controls.seekTo}
+          />
+          <VideoNotesPanel
+            readOnly
+            videoNotes={project.videoNotes}
+            description={project.description}
             onSeek={controls.seekTo}
           />
           <p className="text-xs text-muted-foreground">

@@ -67,6 +67,8 @@ export const updateProjectSchema = z.object({
 export const saveProjectSchema = z.object({
   title: projectTitle.optional(),
   description: projectDescription.optional(),
+  /** Notes about the whole video — shared by every project on that video. */
+  videoNotes: z.string().max(50_000).optional(),
   durationSeconds: duration.optional(),
   highlights: z.array(highlightInputSchema).max(500),
   /**

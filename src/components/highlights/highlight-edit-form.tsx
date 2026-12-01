@@ -5,7 +5,8 @@ import { Crosshair } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
+import { NotesEditor } from "@/components/notes/notes-editor";
+import { TagInput } from "@/components/notes/tag-input";
 import { parseTags } from "@/lib/search";
 import { formatTimeInput, parseTime, roundTenth } from "@/lib/time";
 import type { EditableHighlight } from "@/types";
@@ -16,11 +17,25 @@ interface HighlightEditFormProps {
   highlight: EditableHighlight;
   duration: number;
   getCurrentTime: () => number;
+  /** Tags already used in the library, most used first. */
+  knownTags?: readonly string[];
+  /** Start typing in the notes box (e.g. right after dropping a bookmark). */
+  focusNotes?: boolean;
+  onSeek?: (seconds: number) => void;
   onSave: (patch: HighlightPatch) => void;
   onCancel: () => void;
 }
 
-export function HighlightEditForm({ highlight, duration, getCurrentTime, onSave, onCancel }: HighlightEditFormProps) {
+export function HighlightEditForm({
+  highlight,
+  duration,
+  getCurrentTime,
+  knownTags = [],
+  focusNotes = false,
+  onSeek,
+  onSave,
+  onCancel,
+}: HighlightEditFormProps) {
   const [title, setTitle] = useState(highlight.title);
   const [start, setStart] = useState(formatTimeInput(highlight.startTime));
   const [end, setEnd] = useState(highlight.endTime === null ? "" : formatTimeInput(highlight.endTime));
@@ -61,12 +76,23 @@ export function HighlightEditForm({ highlight, duration, getCurrentTime, onSave,
           e.preventDefault();
           e.stopPropagation();
           onCancel();
+        } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          // Ctrl/⌘+Enter saves from anywhere, including the notes box.
+          e.preventDefault();
+          e.stopPropagation();
+          submit();
         }
       }}
     >
       <div className="space-y-1">
         <Label htmlFor={`${idPrefix}-title`}>Title</Label>
-        <Input id={`${idPrefix}-title`} value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} autoFocus />
+        <Input
+          id={`${idPrefix}-title`}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          maxLength={200}
+          autoFocus={!focusNotes}
+        />
       </div>
 
       <div className="grid grid-cols-2 gap-2">
@@ -107,29 +133,27 @@ export function HighlightEditForm({ highlight, duration, getCurrentTime, onSave,
 
       <div className="space-y-1">
         <Label htmlFor={`${idPrefix}-notes`}>Notes</Label>
-        <Textarea
+        <NotesEditor
           id={`${idPrefix}-notes`}
           value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          placeholder="What's important here?"
-          maxLength={10_000}
-          rows={3}
+          onChange={setNotes}
+          getCurrentTime={getCurrentTime}
+          onSeek={onSeek}
+          placeholder="What's important here? Markdown works: **bold**, - lists, links. Times like 12:34 become links."
+          rows={focusNotes ? 4 : 3}
+          autoFocus={focusNotes}
         />
       </div>
 
       <div className="space-y-1">
         <Label htmlFor={`${idPrefix}-tags`}>Tags</Label>
-        <Input
-          id={`${idPrefix}-tags`}
-          value={tags}
-          onChange={(e) => setTags(e.target.value)}
-          placeholder="comma, separated, tags"
-        />
+        <TagInput id={`${idPrefix}-tags`} value={tags} onChange={setTags} known={knownTags} />
       </div>
 
       {error && <p className="text-xs text-destructive">{error}</p>}
 
-      <div className="flex justify-end gap-2">
+      <div className="flex items-center justify-end gap-2">
+        <span className="mr-auto hidden text-[11px] text-muted-foreground sm:inline">Ctrl+Enter to save · Esc to cancel</span>
         <Button variant="ghost" size="sm" onClick={onCancel}>
           Cancel
         </Button>

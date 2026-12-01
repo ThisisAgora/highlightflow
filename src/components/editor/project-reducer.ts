@@ -3,6 +3,10 @@ import type { EditableHighlight, ProjectDTO } from "@/types";
 
 export interface ProjectDraft {
   title: string;
+  /** Markdown about this project. */
+  description: string;
+  /** Markdown about the whole video (shared with other projects on it). */
+  videoNotes: string;
   durationSeconds: number | null;
   highlights: EditableHighlight[];
 }
@@ -15,6 +19,8 @@ export interface EditorState {
 
 export type EditorAction =
   | { type: "setTitle"; title: string }
+  | { type: "setDescription"; description: string }
+  | { type: "setVideoNotes"; videoNotes: string }
   | { type: "setDuration"; durationSeconds: number }
   | { type: "add"; highlight: EditableHighlight }
   | { type: "insert"; highlight: EditableHighlight; index: number }
@@ -27,6 +33,8 @@ export function initEditorState(project: ProjectDTO): EditorState {
     revision: 0,
     draft: {
       title: project.title,
+      description: project.description,
+      videoNotes: project.videoNotes,
       durationSeconds: project.durationSeconds,
       highlights: project.highlights.map(({ id, title, startTime, endTime, notes, tags, source }) => ({
         id,
@@ -45,6 +53,10 @@ function applyAction(draft: ProjectDraft, action: EditorAction): ProjectDraft {
   switch (action.type) {
     case "setTitle":
       return draft.title === action.title ? draft : { ...draft, title: action.title };
+    case "setDescription":
+      return draft.description === action.description ? draft : { ...draft, description: action.description };
+    case "setVideoNotes":
+      return draft.videoNotes === action.videoNotes ? draft : { ...draft, videoNotes: action.videoNotes };
     case "setDuration":
       return draft.durationSeconds === action.durationSeconds
         ? draft

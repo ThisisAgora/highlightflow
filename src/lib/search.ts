@@ -25,6 +25,30 @@ export function filterHighlights<T extends Pick<EditableHighlight, "title" | "no
   });
 }
 
+/**
+ * Suggestions for a comma-separated tags field: existing tags matching the part
+ * being typed (after the last comma), skipping ones already entered. Tags that
+ * start with the text come first, then ones that contain it; `known` is assumed
+ * to be most-used first and keeps that order within each group.
+ */
+export function suggestTags(input: string, known: readonly string[], limit = 6): string[] {
+  const parts = input.split(",");
+  const fragment = parts[parts.length - 1]!.trim().replace(/^#/, "").toLowerCase();
+  const entered = new Set(parts.slice(0, -1).map((p) => p.trim().replace(/^#/, "").toLowerCase()));
+  const candidates = known.filter((t) => !entered.has(t.toLowerCase()) && t.toLowerCase() !== fragment);
+  if (!fragment) return candidates.slice(0, limit);
+  const starts = candidates.filter((t) => t.toLowerCase().startsWith(fragment));
+  const contains = candidates.filter((t) => !t.toLowerCase().startsWith(fragment) && t.toLowerCase().includes(fragment));
+  return [...starts, ...contains].slice(0, limit);
+}
+
+/** Replaces the part being typed (after the last comma) with `tag`, ready for the next one. */
+export function acceptTagSuggestion(input: string, tag: string): string {
+  const parts = input.split(",");
+  parts[parts.length - 1] = parts.length > 1 ? ` ${tag}` : tag;
+  return `${parts.join(",")}, `;
+}
+
 /** "ai, Embeddings , ,ml" → ["ai", "Embeddings", "ml"] (deduped, case-insensitive). */
 export function parseTags(input: string): string[] {
   const seen = new Set<string>();

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useId, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import {
   closestCenter,
   DndContext,
@@ -35,6 +35,10 @@ interface HighlightListProps {
   duration: number;
   /** Extra controls rendered in the header (e.g. AI button). */
   headerActions?: ReactNode;
+  /** Tags already used in the library, for suggestions while editing. */
+  knownTags?: readonly string[];
+  /** Open this highlight's editor with the cursor in its notes (e.g. a bookmark just dropped with B). */
+  editRequest?: { id: string; nonce: number } | null;
   getCurrentTime: () => number;
   onPlay: (id: string) => void;
   onSeek: (seconds: number) => void;
@@ -47,6 +51,7 @@ function SortableItem({ id, disabled, children }: { id: string; disabled: boolea
   const sortable = useSortable({ id, disabled });
   return (
     <li
+      id={`highlight-${id}`}
       ref={sortable.setNodeRef}
       style={{ transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition }}
       className={sortable.isDragging ? "relative z-10" : undefined}
@@ -63,6 +68,8 @@ export const HighlightList = memo(function HighlightList({
   canPlay,
   duration,
   headerActions,
+  knownTags,
+  editRequest,
   getCurrentTime,
   onPlay,
   onSeek,
@@ -73,6 +80,22 @@ export const HighlightList = memo(function HighlightList({
   const dndId = useId();
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [notesFirstId, setNotesFirstId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!editRequest) return;
+    setQuery("");
+    setEditingId(editRequest.id);
+    setNotesFirstId(editRequest.id);
+    requestAnimationFrame(() =>
+      document.getElementById(`highlight-${editRequest.id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+    );
+  }, [editRequest]);
+
+  const closeEditor = () => {
+    setEditingId(null);
+    setNotesFirstId(null);
+  };
 
   const positions = useMemo(() => new Map(highlights.map((h, i) => [h.id, i])), [highlights]);
   const visible = useMemo(() => filterHighlights(highlights, query), [highlights, query]);
@@ -106,10 +129,13 @@ export const HighlightList = memo(function HighlightList({
             highlight={h}
             duration={duration}
             getCurrentTime={getCurrentTime}
-            onCancel={() => setEditingId(null)}
+            knownTags={knownTags}
+            focusNotes={notesFirstId === h.id}
+            onSeek={onSeek}
+            onCancel={closeEditor}
             onSave={(patch) => {
               onUpdate(h.id, patch);
-              setEditingId(null);
+              closeEditor();
             }}
           />
         ) : undefined
@@ -166,7 +192,7 @@ export const HighlightList = memo(function HighlightList({
                 <p className="text-sm font-medium">No highlights yet</p>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Play the video, press <Kbd>S</Kbd> where a moment starts, <Kbd>E</Kbd> where it ends, then{" "}
-                  <Kbd>A</Kbd> to add it.
+                  <Kbd>A</Kbd> to add it. Or press <Kbd>B</Kbd> to drop a bookmark and write a note.
                 </p>
               </div>
             )}
