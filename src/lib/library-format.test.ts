@@ -1,75 +1,155 @@
 import { describe, expect, it } from "vitest";
-import type { ExportSource } from "@/lib/export-format";
 import {
   LIBRARY_FORMAT,
   buildLibraryFile,
+  collectionFingerprint,
   libraryFileName,
   libraryFileSchema,
-  projectFingerprint,
+  libraryFromProjects,
+  parseLibraryFile,
+  type LibraryData,
 } from "@/lib/library-format";
 
-const source = (overrides: Partial<ExportSource> = {}): ExportSource => ({
-  title: "Negotiation talk",
-  youtubeId: "dQw4w9WgXcQ",
-  videoTitle: "A talk",
-  channelName: "Some channel",
-  durationSeconds: 600,
-  highlights: [
-    { id: "a", title: "Anchor first", startTime: 10, endTime: 40, notes: "Key idea", tags: ["negotiation", "anchoring"], source: "manual" },
-    { id: "b", title: "Silence", startTime: 100, endTime: 130, notes: "", tags: [], source: "ai" },
-  ],
-  ...overrides,
+const moment = (ref: string, title: string, startTime: number, endTime: number | null, extra = {}) => ({
+  ref,
+  title,
+  startTime,
+  endTime,
+  notes: "",
+  tags: [] as string[],
+  source: "manual" as const,
+  ...extra,
 });
 
-describe("buildLibraryFile", () => {
-  it("round-trips through the schema with notes, tags and order intact", () => {
-    const file = buildLibraryFile([source(), source({ title: "Second", youtubeId: "abcdefghijk" })], new Date("2026-12-01T10:00:00Z"));
-    const parsed = libraryFileSchema.parse(JSON.parse(JSON.stringify(file)));
+const library: LibraryData = {
+  videos: [
+    {
+      youtubeId: "dQw4w9WgXcQ",
+      title: "A talk",
+      channelName: "Some channel",
+      durationSeconds: 600,
+      notes: "Video-level takeaways",
+      moments: [
+        moment("m1", "Anchor first", 10.5, 40, { notes: "Key idea", tags: ["negotiation", "anchoring"] }),
+        moment("m2", "Silence", 100, null),
+        moment("m3", "Loose bookmark", 300, null),
+      ],
+    },
+    { youtubeId: "abcdefghijk", title: null, channelName: null, durationSeconds: null, notes: "", moments: [moment("m4", "Other", 5, 9)] },
+  ],
+  collections: [
+    { title: "Negotiation", description: "", youtubeId: "dQw4w9WgXcQ", items: ["m1", "m2"] },
+    { title: "Just anchoring", description: "Shares m1", youtubeId: "dQw4w9WgXcQ", items: ["m1"] },
+    { title: "Other video", description: "", youtubeId: "abcdefghijk", items: ["m4"] },
+  ],
+};
 
-    expect(parsed.format).toBe(LIBRARY_FORMAT);
-    expect(parsed.exportedAt).toBe("2026-12-01T10:00:00.000Z");
-    expect(parsed.projects.map((p) => p.project.title)).toEqual(["Negotiation talk", "Second"]);
-    expect(parsed.projects[0]!.highlights.map((h) => h.title)).toEqual(["Anchor first", "Silence"]);
-    expect(parsed.projects[0]!.highlights[0]).toMatchObject({ notes: "Key idea", tags: ["negotiation", "anchoring"] });
-    // Database ids are never exported: imports always create fresh ones.
-    expect(parsed.projects[0]!.highlights[0]).not.toHaveProperty("id");
+describe("library file v2", () => {
+  it("round-trips through JSON with shared moments, bookmarks, tenths and notes intact", () => {
+    const file = buildLibraryFile(library, new Date("2026-12-01T10:00:00Z"));
+    const parsed = parseLibraryFile(JSON.parse(JSON.stringify(file)));
+    expect(parsed).toEqual({ ok: true, value: library });
+    expect(file.exportedAt).toBe("2026-12-01T10:00:00.000Z");
+    expect(file.format).toBe(LIBRARY_FORMAT);
   });
 
   it("accepts an empty library", () => {
-    expect(libraryFileSchema.parse(buildLibraryFile([])).projects).toEqual([]);
+    expect(parseLibraryFile(buildLibraryFile({ videos: [], collections: [] }))).toEqual({
+      ok: true,
+      value: { videos: [], collections: [] },
+    });
+  });
+
+  it("rejects broken references", () => {
+    const file = buildLibraryFile(library);
+    const check = (mutate: (f: typeof file) => void, message: RegExp) => {
+      const copy = structuredClone(file);
+      mutate(copy);
+      const result = libraryFileSchema.safeParse(copy);
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error.issues.map((i) => i.message).join("\n")).toMatch(message);
+    };
+    check((f) => f.collections[0]!.items.push("nope"), /Unknown moment/);
+    check((f) => f.collections[0]!.items.push("m4"), /different video/);
+    check((f) => f.collections[0]!.items.push("m1"), /listed twice/);
+    check((f) => f.videos[1]!.moments.push(moment("m1", "Dup", 1, 2)), /Duplicate moment ref/);
+    check((f) => f.videos.push({ ...f.videos[1]!, moments: [] }), /Video listed twice/);
+    check((f) => (f.videos[0]!.moments[0]!.endTime = 1), /End time must be after start time/);
+  });
+
+  it("rejects other formats and newer versions", () => {
+    const file = buildLibraryFile(library);
+    expect(parseLibraryFile({ ...file, format: "highlightflow" })).toMatchObject({ ok: false });
+    expect(parseLibraryFile({ ...file, version: 3 })).toMatchObject({ ok: false });
   });
 });
 
-describe("libraryFileSchema", () => {
-  it("rejects a single-project export and newer versions", () => {
-    const file = buildLibraryFile([source()]);
-    expect(libraryFileSchema.safeParse({ ...file, format: "highlightflow" }).success).toBe(false);
-    expect(libraryFileSchema.safeParse({ ...file, version: 2 }).success).toBe(false);
-  });
+describe("library file v1 (Phase 1)", () => {
+  const v1 = {
+    format: LIBRARY_FORMAT,
+    version: 1,
+    projects: [
+      {
+        video: { youtubeId: "dQw4w9WgXcQ", title: "A talk", channelName: null, durationSeconds: 600 },
+        project: { title: "First" },
+        highlights: [{ title: "Anchor", startTime: 10, endTime: 40, notes: "n", tags: ["x"], source: "manual" }],
+      },
+      {
+        video: { youtubeId: "dQw4w9WgXcQ", title: "A talk", channelName: "Chan", durationSeconds: 600 },
+        project: { title: "Second" },
+        highlights: [{ title: "Later", startTime: 50, endTime: 60, notes: "", tags: [], source: "ai" }],
+      },
+    ],
+  };
 
-  it("rejects a highlight that ends before it starts", () => {
-    const file = buildLibraryFile([source()]);
-    file.projects[0]!.highlights[0]!.endTime = 5;
-    expect(libraryFileSchema.safeParse(file).success).toBe(false);
+  it("converts projects on the same video into one video with two collections", () => {
+    const parsed = parseLibraryFile(v1);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.videos).toHaveLength(1);
+    expect(parsed.value.videos[0]).toMatchObject({ youtubeId: "dQw4w9WgXcQ", channelName: "Chan", notes: "" });
+    expect(parsed.value.videos[0]!.moments.map((m) => m.title)).toEqual(["Anchor", "Later"]);
+    expect(parsed.value.collections.map((c) => [c.title, c.items.length])).toEqual([
+      ["First", 1],
+      ["Second", 1],
+    ]);
+    // Converted data is valid v2.
+    expect(libraryFileSchema.safeParse(buildLibraryFile(parsed.value)).success).toBe(true);
   });
 });
 
-describe("projectFingerprint", () => {
-  const entry = (s: ExportSource) => buildLibraryFile([s]).projects[0]!;
+describe("libraryFromProjects", () => {
+  it("gives every moment a unique ref", () => {
+    const data = libraryFromProjects([
+      {
+        video: { youtubeId: "dQw4w9WgXcQ", notes: "" },
+        collection: { title: "A", description: "" },
+        moments: [{ title: "x", startTime: 1, endTime: null, notes: "", tags: [], source: "manual" }],
+      },
+    ]);
+    expect(data.collections[0]!.items).toEqual([data.videos[0]!.moments[0]!.ref]);
+  });
+});
 
-  it("matches the same project regardless of tag order", () => {
-    const a = source();
-    const b = source({ highlights: a.highlights.map((h) => ({ ...h, tags: [...h.tags].reverse() })) });
-    expect(projectFingerprint(entry(a))).toBe(projectFingerprint(entry(b)));
+describe("collectionFingerprint", () => {
+  const base = {
+    youtubeId: "dQw4w9WgXcQ",
+    title: "Negotiation",
+    description: "",
+    moments: [{ title: "Anchor", startTime: 10, endTime: 40, notes: "n", tags: ["b", "a"] }],
+  };
+
+  it("ignores tag order", () => {
+    expect(collectionFingerprint(base)).toBe(
+      collectionFingerprint({ ...base, moments: [{ ...base.moments[0]!, tags: ["a", "b"] }] }),
+    );
   });
 
-  it("differs when a note, time or title changes", () => {
-    const base = projectFingerprint(entry(source()));
-    const changed = (patch: Partial<ExportSource["highlights"][number]>) =>
-      projectFingerprint(entry(source({ highlights: [{ ...source().highlights[0]!, ...patch }, source().highlights[1]!] })));
-    expect(changed({ notes: "Different" })).not.toBe(base);
-    expect(changed({ startTime: 11 })).not.toBe(base);
-    expect(projectFingerprint(entry(source({ title: "Renamed" })))).not.toBe(base);
+  it("changes when content changes", () => {
+    const fp = collectionFingerprint(base);
+    expect(collectionFingerprint({ ...base, description: "x" })).not.toBe(fp);
+    expect(collectionFingerprint({ ...base, moments: [{ ...base.moments[0]!, endTime: null }] })).not.toBe(fp);
+    expect(collectionFingerprint({ ...base, moments: [{ ...base.moments[0]!, startTime: 10.1 }] })).not.toBe(fp);
   });
 });
 

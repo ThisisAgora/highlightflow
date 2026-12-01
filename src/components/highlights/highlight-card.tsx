@@ -5,7 +5,7 @@ import { GripVertical, Pencil, Play, Sparkles, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { highlightColor } from "@/lib/colors";
-import { formatDuration, formatTime } from "@/lib/time";
+import { BOOKMARK_CLIP_SECONDS, clipEnd, formatDuration, formatTime } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import type { EditableHighlight } from "@/types";
 
@@ -40,7 +40,7 @@ export const HighlightCard = memo(function HighlightCard({
   onDelete,
 }: HighlightCardProps) {
   const color = highlightColor(position);
-  const length = highlight.endTime - highlight.startTime;
+  const bookmark = highlight.endTime === null;
 
   return (
     <article
@@ -87,10 +87,18 @@ export const HighlightCard = memo(function HighlightCard({
                 onClick={() => onSeek(highlight.startTime)}
                 title="Jump to start"
               >
-                {formatTime(highlight.startTime)} – {formatTime(highlight.endTime)}
+                {bookmark
+                  ? formatTime(highlight.startTime)
+                  : `${formatTime(highlight.startTime)} – ${formatTime(clipEnd(highlight))}`}
               </button>
               <span aria-hidden>·</span>
-              <span>{formatDuration(length)}</span>
+              {bookmark ? (
+                <span title={`Plays ${BOOKMARK_CLIP_SECONDS}s in a reel. Give it an end time to change that.`}>
+                  Bookmark
+                </span>
+              ) : (
+                <span>{formatDuration(clipEnd(highlight) - highlight.startTime)}</span>
+              )}
               {active && (
                 <span className="ml-auto inline-flex items-center gap-1 font-medium text-primary">
                   <span className="relative flex h-1.5 w-1.5">

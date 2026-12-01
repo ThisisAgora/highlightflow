@@ -1,3 +1,4 @@
+import { clipEnd } from "@/lib/time";
 import { PlayerState } from "@/lib/youtube/player-state";
 
 /**
@@ -13,6 +14,14 @@ import { PlayerState } from "@/lib/youtube/player-state";
  */
 
 export interface PlaybackSegment {
+  id: string;
+  startTime: number;
+  /** null = a bookmark: plays BOOKMARK_CLIP_SECONDS (or until the video ends). */
+  endTime: number | null;
+}
+
+/** A segment as queued: always has a concrete end. */
+interface QueuedSegment {
   id: string;
   startTime: number;
   endTime: number;
@@ -54,8 +63,9 @@ const IDLE_SNAPSHOT: EngineSnapshot = Object.freeze({
   segmentId: null,
 });
 
-function sanitize(segments: readonly PlaybackSegment[]): PlaybackSegment[] {
+function sanitize(segments: readonly PlaybackSegment[]): QueuedSegment[] {
   return segments
+    .map((s) => ({ id: s.id, startTime: s.startTime, endTime: clipEnd(s) }))
     .filter((s) => Number.isFinite(s.startTime) && Number.isFinite(s.endTime) && s.endTime > s.startTime)
     .map(({ id, startTime, endTime }) => ({ id, startTime: Math.max(0, startTime), endTime }));
 }
@@ -63,7 +73,7 @@ function sanitize(segments: readonly PlaybackSegment[]): PlaybackSegment[] {
 export class HighlightPlaybackEngine {
   static readonly idleSnapshot = IDLE_SNAPSHOT;
 
-  private queue: PlaybackSegment[] = [];
+  private queue: QueuedSegment[] = [];
   private index = -1;
   private mode: PlaybackMode = "all";
   private pendingSeek: { target: number; issuedAt: number } | null = null;
@@ -92,7 +102,7 @@ export class HighlightPlaybackEngine {
     return this.snapshot.status === "playing";
   }
 
-  get currentSegment(): PlaybackSegment | null {
+  get currentSegment(): QueuedSegment | null {
     return this.isPlaying ? (this.queue[this.index] ?? null) : null;
   }
 

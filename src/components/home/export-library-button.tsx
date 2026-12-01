@@ -17,7 +17,8 @@ export function ExportLibraryButton() {
     try {
       const library = await apiFetch<LibraryFile>("/api/library");
       downloadTextFile(libraryFileName(), JSON.stringify(library, null, 2));
-      toast.success(`Exported ${library.projects.length} project${library.projects.length === 1 ? "" : "s"}`);
+      const n = library.collections.length;
+      toast.success(`Exported ${n} project${n === 1 ? "" : "s"}`);
     } catch (err) {
       toast.error("Export failed", { description: err instanceof Error ? err.message : undefined });
     } finally {

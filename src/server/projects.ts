@@ -1,5 +1,5 @@
 import "server-only";
-import type { Highlight, Prisma, VideoProject } from "@prisma/client";
+import type { Collection, Moment, Prisma, Video } from "@prisma/client";
 import type {
   EditableHighlight,
   HighlightDTO,
@@ -8,225 +8,256 @@ import type {
   ProjectSummaryDTO,
   PublicProjectDTO,
 } from "@/types";
-import { buildExportedProject, type ExportedProject } from "@/lib/export-format";
+import type { ExportedProject } from "@/lib/export-format";
 import {
-  buildLibraryFile,
-  projectFingerprint,
-  type LibraryFile,
+  collectionFingerprint,
+  momentFingerprint,
+  type LibraryData,
   type LibraryImportResult,
+  type LibraryMoment,
 } from "@/lib/library-format";
 import type { HighlightInput, HighlightPatch, SaveProjectInput } from "@/lib/validators";
 import { youTubeThumbnailUrl } from "@/lib/youtube/parse";
 import { canEditProject, getCurrentUser } from "./auth";
 import { prisma } from "./db";
 import { HttpError, notFound } from "./http";
+import { deleteUnusedTags, setMomentTags, tagKey } from "./tags";
 import { secureToken } from "./tokens";
 import { fetchVideoMetadata } from "./youtube-metadata";
+
+/*
+ * The UI's "project" is a Collection: an ordered list of Moments on one Video.
+ * Moments are stored once and may sit in several collections; tags are shared
+ * across the library. Editor URLs use the collection id, share links its shareId.
+ */
+
+type Tx = Prisma.TransactionClient;
 
 /* ------------------------------------------------------------------ */
 /* Mapping                                                             */
 /* ------------------------------------------------------------------ */
 
-function decodeTags(raw: string): string[] {
-  try {
-    const value: unknown = JSON.parse(raw);
-    return Array.isArray(value) ? value.filter((t): t is string => typeof t === "string") : [];
-  } catch {
-    return [];
-  }
-}
+const momentInclude = {
+  tags: { include: { tag: true }, orderBy: { tag: { key: "asc" } } },
+} satisfies Prisma.MomentInclude;
 
-const encodeTags = (tags: string[]) => JSON.stringify(tags);
+type MomentWithTags = Prisma.MomentGetPayload<{ include: typeof momentInclude }>;
+
+const collectionInclude = {
+  video: true,
+  items: { orderBy: { sortOrder: "asc" }, include: { moment: { include: momentInclude } } },
+} satisfies Prisma.CollectionInclude;
+
+type CollectionFull = Prisma.CollectionGetPayload<{ include: typeof collectionInclude }>;
 
 const toSource = (value: string): HighlightSource => (value === "ai" ? "ai" : "manual");
 
-function toEditableHighlight(h: Highlight): EditableHighlight {
+function toEditableHighlight(m: MomentWithTags): EditableHighlight {
   return {
-    id: h.id,
-    title: h.title,
-    startTime: h.startTime,
-    endTime: h.endTime,
-    notes: h.notes,
-    tags: decodeTags(h.tags),
-    source: toSource(h.source),
+    id: m.id,
+    title: m.title,
+    startTime: m.startTime,
+    endTime: m.endTime,
+    notes: m.notes,
+    tags: m.tags.map((t) => t.tag.name),
+    source: toSource(m.source),
   };
 }
 
-function toHighlightDTO(h: Highlight): HighlightDTO {
-  return { ...toEditableHighlight(h), projectId: h.projectId, sortOrder: h.sortOrder };
+function toHighlightDTO(m: MomentWithTags, projectId: string, sortOrder: number): HighlightDTO {
+  return { ...toEditableHighlight(m), projectId, sortOrder };
 }
 
-function projectBase(p: VideoProject) {
+function requireVideo<T extends Collection & { video: Video | null }>(c: T): T & { video: Video } {
+  if (!c.video) throw new HttpError(409, "This collection isn't linked to a video");
+  return c as T & { video: Video };
+}
+
+function projectBase(c: Collection & { video: Video }) {
   return {
-    youtubeId: p.youtubeId,
-    title: p.title ?? p.videoTitle ?? "Untitled video",
-    videoTitle: p.videoTitle,
-    channelName: p.channelName,
-    thumbnailUrl: p.thumbnailUrl,
-    durationSeconds: p.durationSeconds,
-    createdAt: p.createdAt.toISOString(),
-    updatedAt: p.updatedAt.toISOString(),
+    youtubeId: c.video.youtubeId,
+    title: c.title,
+    description: c.description,
+    videoTitle: c.video.title,
+    channelName: c.video.channelName,
+    thumbnailUrl: c.video.thumbnailUrl,
+    durationSeconds: c.video.durationSeconds,
+    createdAt: c.createdAt.toISOString(),
+    updatedAt: c.updatedAt.toISOString(),
   };
 }
 
-type ProjectWithHighlights = VideoProject & { highlights: Highlight[] };
-
-function toProjectDTO(p: ProjectWithHighlights): ProjectDTO {
-  return { ...projectBase(p), id: p.id, shareId: p.shareId, highlights: p.highlights.map(toHighlightDTO) };
+function toProjectDTO(collection: CollectionFull): ProjectDTO {
+  const c = requireVideo(collection);
+  return {
+    ...projectBase(c),
+    id: c.id,
+    shareId: c.shareId,
+    highlights: c.items.map((item, i) => toHighlightDTO(item.moment, c.id, i)),
+  };
 }
 
-function toPublicProjectDTO(p: ProjectWithHighlights): PublicProjectDTO {
-  return { ...projectBase(p), shareId: p.shareId, highlights: p.highlights.map(toEditableHighlight) };
+function toPublicProjectDTO(collection: CollectionFull): PublicProjectDTO {
+  const c = requireVideo(collection);
+  return { ...projectBase(c), shareId: c.shareId, highlights: c.items.map((item) => toEditableHighlight(item.moment)) };
 }
-
-const withOrderedHighlights = {
-  highlights: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
-} satisfies Prisma.VideoProjectInclude;
 
 /* ------------------------------------------------------------------ */
 /* Access control                                                      */
 /* ------------------------------------------------------------------ */
 
-async function requireEditableProject(id: string): Promise<VideoProject> {
-  const project = await prisma.videoProject.findUnique({ where: { id } });
-  if (!project) throw notFound("Project");
-  if (!canEditProject(project, await getCurrentUser())) {
+async function requireEditableCollection(id: string): Promise<Collection> {
+  const collection = await prisma.collection.findUnique({ where: { id } });
+  if (!collection) throw notFound("Project");
+  if (!canEditProject(collection, await getCurrentUser())) {
     throw new HttpError(403, "You don't have permission to edit this project");
   }
-  return project;
+  return collection;
 }
 
-async function requireEditableHighlight(id: string): Promise<Highlight> {
-  const highlight = await prisma.highlight.findUnique({ where: { id } });
-  if (!highlight) throw notFound("Highlight");
-  await requireEditableProject(highlight.projectId);
-  return highlight;
-}
-
-/* ------------------------------------------------------------------ */
-/* Projects                                                            */
-/* ------------------------------------------------------------------ */
-
-export async function createProject(youtubeId: string): Promise<ProjectDTO> {
-  const [meta, user] = await Promise.all([fetchVideoMetadata(youtubeId), getCurrentUser()]);
-  const project = await prisma.videoProject.create({
-    data: {
-      id: secureToken(),
-      shareId: secureToken(),
-      youtubeId,
-      ownerId: user?.id ?? null,
-      title: meta.title ?? "Untitled video",
-      videoTitle: meta.title,
-      channelName: meta.channelName,
-      thumbnailUrl: meta.thumbnailUrl,
-    },
-    include: withOrderedHighlights,
+/** A moment is editable through any collection that holds it and that the user may edit. */
+async function requireEditableMoment(id: string): Promise<{ moment: MomentWithTags; collectionId: string }> {
+  const moment = await prisma.moment.findUnique({
+    where: { id },
+    include: { ...momentInclude, collections: { include: { collection: true } } },
   });
-  return toProjectDTO(project);
-}
-
-/** Prisma create data for a project recreated from an export (always new ids). */
-function importedProjectData(file: ExportedProject, ownerId: string | null): Prisma.VideoProjectCreateInput {
-  return {
-    id: secureToken(),
-    shareId: secureToken(),
-    youtubeId: file.video.youtubeId,
-    ownerId,
-    title: file.project.title,
-    videoTitle: file.video.title ?? null,
-    channelName: file.video.channelName ?? null,
-    thumbnailUrl: youTubeThumbnailUrl(file.video.youtubeId),
-    durationSeconds: file.video.durationSeconds ?? null,
-    highlights: {
-      create: file.highlights.map((h, sortOrder) => ({
-        title: h.title,
-        startTime: h.startTime,
-        endTime: h.endTime,
-        sortOrder,
-        notes: h.notes,
-        tags: encodeTags(h.tags),
-        source: h.source,
-      })),
-    },
-  };
-}
-
-/** Recreates a project from an exported `.highlights.json` file (new ids). */
-export async function importProject(file: ExportedProject): Promise<ProjectDTO> {
+  if (!moment) throw notFound("Highlight");
   const user = await getCurrentUser();
-  const project = await prisma.videoProject.create({
-    data: importedProjectData(file, user?.id ?? null),
-    include: withOrderedHighlights,
-  });
-  return toProjectDTO(project);
+  const editable = moment.collections.find((item) => canEditProject(item.collection, user));
+  if (!editable) throw new HttpError(403, "You don't have permission to edit this highlight");
+  return { moment, collectionId: editable.collectionId };
 }
 
 /* ------------------------------------------------------------------ */
-/* Whole library                                                       */
+/* Videos & moments                                                    */
 /* ------------------------------------------------------------------ */
 
-async function libraryProjects(): Promise<ExportedProject[]> {
-  const user = await getCurrentUser();
-  const projects = await prisma.videoProject.findMany({
-    where: { ownerId: user?.id ?? null },
-    orderBy: { createdAt: "asc" },
-    include: withOrderedHighlights,
-  });
-  return projects.map((p) =>
-    buildExportedProject({
-      title: p.title ?? p.videoTitle ?? "Untitled video",
-      youtubeId: p.youtubeId,
-      videoTitle: p.videoTitle,
-      channelName: p.channelName,
-      durationSeconds: p.durationSeconds,
-      highlights: p.highlights.map(toEditableHighlight),
-    }),
-  );
-}
-
-/** Every project in the library, with highlights, notes and tags. */
-export async function exportLibrary(): Promise<LibraryFile> {
-  const file = buildLibraryFile([]);
-  return { ...file, projects: await libraryProjects() };
+interface VideoFields {
+  youtubeId: string;
+  title?: string | null;
+  channelName?: string | null;
+  durationSeconds?: number | null;
+  notes?: string;
 }
 
 /**
- * Adds every project in a library file, skipping ones already in the library
- * (same video, title and highlights). All-or-nothing: one transaction.
+ * The library's row for a YouTube video, created if needed. Existing metadata
+ * and notes are kept; only gaps are filled from `fields`.
  */
-export async function importLibrary(file: LibraryFile): Promise<LibraryImportResult> {
-  const user = await getCurrentUser();
-  const seen = new Set((await libraryProjects()).map(projectFingerprint));
-
-  const toCreate: ExportedProject[] = [];
-  for (const entry of file.projects) {
-    const fingerprint = projectFingerprint(entry);
-    if (seen.has(fingerprint)) continue;
-    seen.add(fingerprint); // also skips duplicates within the file
-    toCreate.push(entry);
+async function findOrCreateVideo(tx: Tx, fields: VideoFields): Promise<Video> {
+  const existing = await tx.video.findUnique({ where: { youtubeId: fields.youtubeId } });
+  if (!existing) {
+    return tx.video.create({
+      data: {
+        youtubeId: fields.youtubeId,
+        title: fields.title ?? null,
+        channelName: fields.channelName ?? null,
+        thumbnailUrl: youTubeThumbnailUrl(fields.youtubeId),
+        durationSeconds: fields.durationSeconds ?? null,
+        notes: fields.notes ?? "",
+      },
+    });
   }
+  const gaps: Prisma.VideoUpdateInput = {};
+  if (!existing.title && fields.title) gaps.title = fields.title;
+  if (!existing.channelName && fields.channelName) gaps.channelName = fields.channelName;
+  if (!existing.durationSeconds && fields.durationSeconds) gaps.durationSeconds = fields.durationSeconds;
+  if (!existing.notes && fields.notes) gaps.notes = fields.notes;
+  return Object.keys(gaps).length ? tx.video.update({ where: { id: existing.id }, data: gaps }) : existing;
+}
 
-  await prisma.$transaction(
-    async (tx) => {
-      for (const entry of toCreate) {
-        await tx.videoProject.create({ data: importedProjectData(entry, user?.id ?? null) });
-      }
+type MomentContent = Pick<HighlightInput, "title" | "startTime" | "endTime" | "notes" | "tags" | "source">;
+
+async function createMoment(tx: Tx, videoId: string, m: MomentContent, id?: string): Promise<Moment> {
+  const moment = await tx.moment.create({
+    data: {
+      ...(id && { id }),
+      videoId,
+      title: m.title,
+      startTime: m.startTime,
+      endTime: m.endTime,
+      notes: m.notes,
+      source: m.source,
     },
-    { timeout: 120_000 },
-  );
+  });
+  await setMomentTags(tx, moment.id, m.tags);
+  return moment;
+}
 
-  return { imported: toCreate.length, skipped: file.projects.length - toCreate.length };
+const sameTags = (a: readonly string[], b: readonly string[]) => {
+  const keys = (list: readonly string[]) => [...new Set(list.map(tagKey))].sort().join("\n");
+  return keys(a) === keys(b);
+};
+
+/**
+ * Deletes moments that no collection holds any more (from `candidates`), then
+ * tags nothing uses. Keeps the library free of orphans after removals.
+ */
+async function deleteOrphans(tx: Tx, candidates: readonly string[]) {
+  if (candidates.length) {
+    await tx.moment.deleteMany({ where: { id: { in: [...candidates] }, collections: { none: {} } } });
+  }
+  await deleteUnusedTags(tx);
+}
+
+/* ------------------------------------------------------------------ */
+/* Projects (collections)                                              */
+/* ------------------------------------------------------------------ */
+
+export async function createProject(youtubeId: string): Promise<ProjectDTO> {
+  const user = await getCurrentUser();
+  const known = await prisma.video.findUnique({ where: { youtubeId } });
+  const meta = known?.title ? null : await fetchVideoMetadata(youtubeId);
+
+  const collection = await prisma.$transaction(async (tx) => {
+    const video = await findOrCreateVideo(tx, { youtubeId, title: meta?.title, channelName: meta?.channelName });
+    return tx.collection.create({
+      data: {
+        id: secureToken(),
+        shareId: secureToken(),
+        ownerId: user?.id ?? null,
+        title: video.title ?? "Untitled video",
+        videoId: video.id,
+      },
+      include: collectionInclude,
+    });
+  });
+  return toProjectDTO(collection);
+}
+
+/** Recreates a project from an exported `.highlights.json` file (new ids; the video is shared if already in the library). */
+export async function importProject(file: ExportedProject): Promise<ProjectDTO> {
+  const user = await getCurrentUser();
+  const collection = await prisma.$transaction(async (tx) => {
+    const video = await findOrCreateVideo(tx, file.video);
+    const created = await tx.collection.create({
+      data: {
+        id: secureToken(),
+        shareId: secureToken(),
+        ownerId: user?.id ?? null,
+        title: file.collection.title,
+        description: file.collection.description,
+        videoId: video.id,
+      },
+    });
+    for (const [sortOrder, m] of file.moments.entries()) {
+      const moment = await createMoment(tx, video.id, m);
+      await tx.collectionItem.create({ data: { collectionId: created.id, momentId: moment.id, sortOrder } });
+    }
+    return tx.collection.findUniqueOrThrow({ where: { id: created.id }, include: collectionInclude });
+  });
+  return toProjectDTO(collection);
 }
 
 /** Returns the project for editing, or null if missing / not permitted. */
 export async function getProject(id: string): Promise<ProjectDTO | null> {
-  const project = await prisma.videoProject.findUnique({ where: { id }, include: withOrderedHighlights });
-  if (!project || !canEditProject(project, await getCurrentUser())) return null;
-  return toProjectDTO(project);
+  const collection = await prisma.collection.findUnique({ where: { id }, include: collectionInclude });
+  if (!collection?.video || !canEditProject(collection, await getCurrentUser())) return null;
+  return toProjectDTO(collection);
 }
 
 export async function getProjectOrThrow(id: string): Promise<ProjectDTO> {
-  await requireEditableProject(id);
+  await requireEditableCollection(id);
   const project = await getProject(id);
   if (!project) throw notFound("Project");
   return project;
@@ -234,49 +265,85 @@ export async function getProjectOrThrow(id: string): Promise<ProjectDTO> {
 
 /** Public read-only lookup for share links. */
 export async function getPublicProject(shareId: string): Promise<PublicProjectDTO | null> {
-  const project = await prisma.videoProject.findUnique({ where: { shareId }, include: withOrderedHighlights });
-  return project ? toPublicProjectDTO(project) : null;
+  const collection = await prisma.collection.findUnique({ where: { shareId }, include: collectionInclude });
+  return collection?.video ? toPublicProjectDTO(collection) : null;
 }
 
 export async function listProjects(limit = 500): Promise<ProjectSummaryDTO[]> {
   const user = await getCurrentUser();
-  const projects = await prisma.videoProject.findMany({
-    where: { ownerId: user?.id ?? null },
+  const collections = await prisma.collection.findMany({
+    where: { ownerId: user?.id ?? null, videoId: { not: null } },
     orderBy: { updatedAt: "desc" },
     take: limit,
-    include: { _count: { select: { highlights: true } } },
+    include: { video: true, _count: { select: { items: true } } },
   });
-  return projects.map((p) => ({ ...projectBase(p), id: p.id, highlightCount: p._count.highlights }));
+  return collections.map((c) => ({ ...projectBase(requireVideo(c)), id: c.id, highlightCount: c._count.items }));
 }
 
 export async function updateProjectMeta(
   id: string,
-  data: { title?: string; durationSeconds?: number },
+  data: { title?: string; description?: string; durationSeconds?: number },
 ): Promise<ProjectDTO> {
-  await requireEditableProject(id);
-  const project = await prisma.videoProject.update({ where: { id }, data, include: withOrderedHighlights });
-  return toProjectDTO(project);
-}
-
-export async function deleteProject(id: string): Promise<void> {
-  await requireEditableProject(id);
-  await prisma.videoProject.delete({ where: { id } });
+  const current = await requireEditableCollection(id);
+  const collection = await prisma.$transaction(async (tx) => {
+    if (data.durationSeconds !== undefined && current.videoId) {
+      await tx.video.update({ where: { id: current.videoId }, data: { durationSeconds: data.durationSeconds } });
+    }
+    return tx.collection.update({
+      where: { id },
+      data: {
+        ...(data.title !== undefined && { title: data.title }),
+        ...(data.description !== undefined && { description: data.description }),
+        updatedAt: new Date(),
+      },
+      include: collectionInclude,
+    });
+  });
+  return toProjectDTO(collection);
 }
 
 /**
- * Replaces the project's highlight list with `input.highlights` (in order) in a
- * single transaction. Highlights are matched by id: existing ones are updated,
- * new ones are created with the client-generated id, missing ones are deleted.
+ * Deletes the collection. Its moments go too unless another collection still
+ * holds them; the video goes if nothing refers to it and it has no notes.
+ */
+export async function deleteProject(id: string): Promise<void> {
+  const collection = await requireEditableCollection(id);
+  await prisma.$transaction(async (tx) => {
+    const items = await tx.collectionItem.findMany({ where: { collectionId: id }, select: { momentId: true } });
+    await tx.collection.delete({ where: { id } });
+    await deleteOrphans(
+      tx,
+      items.map((i) => i.momentId),
+    );
+    if (collection.videoId) {
+      await tx.video.deleteMany({
+        where: { id: collection.videoId, notes: "", moments: { none: {} }, collections: { none: {} } },
+      });
+    }
+  });
+}
+
+/**
+ * Saves the editor's whole document in one transaction: the collection's
+ * moments, in order. Moments are matched by id — existing ones are updated
+ * (only if something changed), new ones created with the client's id, and ones
+ * no longer listed are removed from this collection (and deleted if no other
+ * collection holds them).
  */
 export async function saveProject(id: string, input: SaveProjectInput): Promise<ProjectDTO> {
-  await requireEditableProject(id);
+  const current = await requireEditableCollection(id);
+  const videoId = current.videoId;
+  if (!videoId) throw new HttpError(409, "This collection isn't linked to a video");
 
-  const project = await prisma.$transaction(async (tx) => {
-    // Optimistic concurrency: claim the project only if nobody saved it since
+  const ids = input.highlights.flatMap((h) => (h.id ? [h.id] : []));
+  if (new Set(ids).size !== ids.length) throw new HttpError(400, "A highlight is listed twice");
+
+  const collection = await prisma.$transaction(async (tx) => {
+    // Optimistic concurrency: claim the collection only if nobody saved it since
     // this editor's last load/save. Done as a conditional write so the check
     // and the claim happen atomically under SQLite's write lock.
     if (input.expectedUpdatedAt) {
-      const claimed = await tx.videoProject.updateMany({
+      const claimed = await tx.collection.updateMany({
         where: { id, updatedAt: new Date(input.expectedUpdatedAt) },
         data: { updatedAt: new Date() },
       });
@@ -285,41 +352,63 @@ export async function saveProject(id: string, input: SaveProjectInput): Promise<
       }
     }
 
-    const existing = await tx.highlight.findMany({ where: { projectId: id }, select: { id: true } });
-    const existingIds = new Set(existing.map((h) => h.id));
-    const keepIds = input.highlights.flatMap((h) => (h.id && existingIds.has(h.id) ? [h.id] : []));
-
-    await tx.highlight.deleteMany({ where: { projectId: id, id: { notIn: keepIds } } });
-
-    for (const [index, h] of input.highlights.entries()) {
-      const data = {
-        title: h.title,
-        startTime: h.startTime,
-        endTime: h.endTime,
-        sortOrder: index,
-        notes: h.notes,
-        tags: encodeTags(h.tags),
-        source: h.source,
-      };
-      if (h.id && existingIds.has(h.id)) {
-        await tx.highlight.update({ where: { id: h.id }, data });
-      } else {
-        await tx.highlight.create({ data: { ...data, id: h.id, projectId: id } });
-      }
+    const previous = await tx.collectionItem.findMany({ where: { collectionId: id }, select: { momentId: true } });
+    const existing = new Map(
+      (await tx.moment.findMany({ where: { id: { in: ids } }, include: momentInclude })).map((m) => [m.id, m]),
+    );
+    for (const m of existing.values()) {
+      if (m.videoId !== videoId) throw new HttpError(400, "A highlight belongs to a different video");
     }
 
-    return tx.videoProject.update({
+    await tx.collectionItem.deleteMany({ where: { collectionId: id } });
+
+    const kept = new Set<string>();
+    for (const [sortOrder, h] of input.highlights.entries()) {
+      const found = h.id ? existing.get(h.id) : undefined;
+      let momentId: string;
+      if (found) {
+        momentId = found.id;
+        const changed =
+          found.title !== h.title ||
+          found.startTime !== h.startTime ||
+          found.endTime !== h.endTime ||
+          found.notes !== h.notes ||
+          found.source !== h.source;
+        if (changed) {
+          await tx.moment.update({
+            where: { id: found.id },
+            data: { title: h.title, startTime: h.startTime, endTime: h.endTime, notes: h.notes, source: h.source },
+          });
+        }
+        if (!sameTags(found.tags.map((t) => t.tag.name), h.tags)) await setMomentTags(tx, found.id, h.tags);
+      } else {
+        momentId = (await createMoment(tx, videoId, h, h.id)).id;
+      }
+      kept.add(momentId);
+      await tx.collectionItem.create({ data: { collectionId: id, momentId, sortOrder } });
+    }
+
+    await deleteOrphans(
+      tx,
+      previous.map((p) => p.momentId).filter((m) => !kept.has(m)),
+    );
+
+    if (input.durationSeconds !== undefined) {
+      await tx.video.update({ where: { id: videoId }, data: { durationSeconds: input.durationSeconds } });
+    }
+
+    return tx.collection.update({
       where: { id },
       data: {
         ...(input.title !== undefined && { title: input.title }),
-        ...(input.durationSeconds !== undefined && { durationSeconds: input.durationSeconds }),
+        ...(input.description !== undefined && { description: input.description }),
         updatedAt: new Date(),
       },
-      include: withOrderedHighlights,
+      include: collectionInclude,
     });
   });
 
-  return toProjectDTO(project);
+  return toProjectDTO(collection);
 }
 
 /* ------------------------------------------------------------------ */
@@ -330,70 +419,235 @@ export async function listHighlights(projectId: string): Promise<HighlightDTO[]>
   return (await getProjectOrThrow(projectId)).highlights;
 }
 
+/** Adds a new moment to the end of the collection. */
 export async function createHighlight(projectId: string, input: HighlightInput): Promise<HighlightDTO> {
-  await requireEditableProject(projectId);
-  const last = await prisma.highlight.findFirst({
-    where: { projectId },
-    orderBy: { sortOrder: "desc" },
-    select: { sortOrder: true },
+  const collection = await requireEditableCollection(projectId);
+  const videoId = collection.videoId;
+  if (!videoId) throw new HttpError(409, "This collection isn't linked to a video");
+
+  return prisma.$transaction(async (tx) => {
+    const last = await tx.collectionItem.findFirst({
+      where: { collectionId: projectId },
+      orderBy: { sortOrder: "desc" },
+      select: { sortOrder: true },
+    });
+    const sortOrder = (last?.sortOrder ?? -1) + 1;
+    const moment = await createMoment(tx, videoId, input, input.id);
+    await tx.collectionItem.create({ data: { collectionId: projectId, momentId: moment.id, sortOrder } });
+    await touchCollections(tx, [projectId]);
+    const full = await tx.moment.findUniqueOrThrow({ where: { id: moment.id }, include: momentInclude });
+    return toHighlightDTO(full, projectId, sortOrder);
   });
-  const highlight = await prisma.highlight.create({
-    data: {
-      id: input.id,
-      projectId,
-      title: input.title,
-      startTime: input.startTime,
-      endTime: input.endTime,
-      sortOrder: (last?.sortOrder ?? -1) + 1,
-      notes: input.notes,
-      tags: encodeTags(input.tags),
-      source: input.source,
-    },
-  });
-  await touchProject(projectId);
-  return toHighlightDTO(highlight);
 }
 
+/** Edits a moment — in every collection that holds it. */
 export async function updateHighlight(id: string, patch: HighlightPatch): Promise<HighlightDTO> {
-  const current = await requireEditableHighlight(id);
+  const { moment: current, collectionId } = await requireEditableMoment(id);
   const startTime = patch.startTime ?? current.startTime;
-  const endTime = patch.endTime ?? current.endTime;
-  if (endTime <= startTime) throw new HttpError(400, "End time must be after start time");
+  const endTime = patch.endTime !== undefined ? patch.endTime : current.endTime;
+  if (endTime !== null && endTime <= startTime) throw new HttpError(400, "End time must be after start time");
 
-  const highlight = await prisma.highlight.update({
-    where: { id },
-    data: {
-      ...(patch.title !== undefined && { title: patch.title }),
-      ...(patch.notes !== undefined && { notes: patch.notes }),
-      ...(patch.tags !== undefined && { tags: encodeTags(patch.tags) }),
-      startTime,
-      endTime,
-    },
+  return prisma.$transaction(async (tx) => {
+    await tx.moment.update({
+      where: { id },
+      data: {
+        ...(patch.title !== undefined && { title: patch.title }),
+        ...(patch.notes !== undefined && { notes: patch.notes }),
+        startTime,
+        endTime,
+      },
+    });
+    if (patch.tags !== undefined) {
+      await setMomentTags(tx, id, patch.tags);
+      await deleteUnusedTags(tx);
+    }
+    await touchCollections(tx, await collectionsHolding(tx, id));
+    const item = await tx.collectionItem.findUniqueOrThrow({
+      where: { collectionId_momentId: { collectionId, momentId: id } },
+    });
+    const full = await tx.moment.findUniqueOrThrow({ where: { id }, include: momentInclude });
+    return toHighlightDTO(full, collectionId, item.sortOrder);
   });
-  await touchProject(highlight.projectId);
-  return toHighlightDTO(highlight);
 }
 
+/** Deletes a moment everywhere (from every collection that holds it). */
 export async function deleteHighlight(id: string): Promise<void> {
-  const highlight = await requireEditableHighlight(id);
-  await prisma.highlight.delete({ where: { id } });
-  await touchProject(highlight.projectId);
+  await requireEditableMoment(id);
+  await prisma.$transaction(async (tx) => {
+    const holders = await collectionsHolding(tx, id);
+    await tx.moment.delete({ where: { id } });
+    await deleteUnusedTags(tx);
+    await touchCollections(tx, holders);
+  });
 }
 
 export async function reorderHighlights(projectId: string, ids: string[]): Promise<HighlightDTO[]> {
-  await requireEditableProject(projectId);
-  const existing = await prisma.highlight.findMany({ where: { projectId }, select: { id: true } });
-  const existingIds = new Set(existing.map((h) => h.id));
+  await requireEditableCollection(projectId);
+  const existing = await prisma.collectionItem.findMany({ where: { collectionId: projectId }, select: { momentId: true } });
+  const existingIds = new Set(existing.map((i) => i.momentId));
   if (ids.length !== existingIds.size || new Set(ids).size !== ids.length || !ids.every((id) => existingIds.has(id))) {
     throw new HttpError(400, "`ids` must list every highlight in the project exactly once");
   }
-  await prisma.$transaction(
-    ids.map((id, sortOrder) => prisma.highlight.update({ where: { id }, data: { sortOrder } })),
-  );
-  await touchProject(projectId);
+  await prisma.$transaction(async (tx) => {
+    for (const [sortOrder, momentId] of ids.entries()) {
+      await tx.collectionItem.update({
+        where: { collectionId_momentId: { collectionId: projectId, momentId } },
+        data: { sortOrder },
+      });
+    }
+    await touchCollections(tx, [projectId]);
+  });
   return listHighlights(projectId);
 }
 
-async function touchProject(id: string) {
-  await prisma.videoProject.update({ where: { id }, data: { updatedAt: new Date() } });
+async function collectionsHolding(tx: Tx, momentId: string): Promise<string[]> {
+  const items = await tx.collectionItem.findMany({ where: { momentId }, select: { collectionId: true } });
+  return items.map((i) => i.collectionId);
+}
+
+async function touchCollections(tx: Tx, ids: readonly string[]) {
+  if (ids.length) await tx.collection.updateMany({ where: { id: { in: [...ids] } }, data: { updatedAt: new Date() } });
+}
+
+/* ------------------------------------------------------------------ */
+/* Whole library                                                       */
+/* ------------------------------------------------------------------ */
+
+const momentContent = (m: MomentWithTags): Omit<LibraryMoment, "ref"> => {
+  const { title, startTime, endTime, notes, tags, source } = toEditableHighlight(m);
+  return { title, startTime, endTime, notes, tags, source };
+};
+
+/** Every video (with notes and moments) and every collection, as library content. */
+export async function exportLibrary(): Promise<LibraryData> {
+  const user = await getCurrentUser();
+  const [videos, collections] = await Promise.all([
+    prisma.video.findMany({
+      orderBy: { createdAt: "asc" },
+      include: { moments: { orderBy: [{ startTime: "asc" }, { createdAt: "asc" }], include: momentInclude } },
+    }),
+    prisma.collection.findMany({
+      where: { ownerId: user?.id ?? null, videoId: { not: null } },
+      orderBy: { createdAt: "asc" },
+      include: { video: true, items: { orderBy: { sortOrder: "asc" }, select: { momentId: true } } },
+    }),
+  ]);
+
+  return {
+    videos: videos.map((v) => ({
+      youtubeId: v.youtubeId,
+      title: v.title,
+      channelName: v.channelName,
+      durationSeconds: v.durationSeconds,
+      notes: v.notes,
+      moments: v.moments.map((m) => ({ ref: m.id, ...momentContent(m) })),
+    })),
+    collections: collections.map((c) => ({
+      title: c.title,
+      description: c.description,
+      youtubeId: requireVideo(c).video.youtubeId,
+      items: c.items.map((i) => i.momentId),
+    })),
+  };
+}
+
+/**
+ * Adds a library to this one, all-or-nothing. Collections already here (same
+ * video, title, description and moments) are skipped; a moment shared by
+ * several imported collections stays shared. Moments in no collection are added
+ * only if their video doesn't already have an identical one.
+ */
+export async function importLibrary(data: LibraryData): Promise<LibraryImportResult> {
+  const user = await getCurrentUser();
+  const ownerId = user?.id ?? null;
+
+  const existing = await prisma.collection.findMany({
+    where: { ownerId, videoId: { not: null } },
+    include: { video: true, items: { orderBy: { sortOrder: "asc" }, include: { moment: { include: momentInclude } } } },
+  });
+  const seen = new Set(
+    existing.map((c) =>
+      collectionFingerprint({
+        youtubeId: requireVideo(c).video.youtubeId,
+        title: c.title,
+        description: c.description,
+        moments: c.items.map((i) => toEditableHighlight(i.moment)),
+      }),
+    ),
+  );
+
+  const momentByRef = new Map<string, { youtubeId: string; moment: LibraryMoment }>();
+  for (const v of data.videos) for (const m of v.moments) momentByRef.set(m.ref, { youtubeId: v.youtubeId, moment: m });
+
+  let imported = 0;
+  let skipped = 0;
+
+  await prisma.$transaction(
+    async (tx) => {
+      const videoIds = new Map<string, string>();
+      for (const v of data.videos) videoIds.set(v.youtubeId, (await findOrCreateVideo(tx, v)).id);
+
+      const createdMoments = new Map<string, string>(); // ref → new moment id
+      const momentFor = async (ref: string) => {
+        const done = createdMoments.get(ref);
+        if (done) return done;
+        const { youtubeId, moment } = momentByRef.get(ref)!;
+        const created = await createMoment(tx, videoIds.get(youtubeId)!, moment);
+        createdMoments.set(ref, created.id);
+        return created.id;
+      };
+
+      for (const c of data.collections) {
+        const fingerprint = collectionFingerprint({
+          youtubeId: c.youtubeId,
+          title: c.title,
+          description: c.description,
+          moments: c.items.map((ref) => momentByRef.get(ref)!.moment),
+        });
+        if (seen.has(fingerprint)) {
+          skipped++;
+          continue;
+        }
+        seen.add(fingerprint); // also skips duplicates within the file
+        const collection = await tx.collection.create({
+          data: {
+            id: secureToken(),
+            shareId: secureToken(),
+            ownerId,
+            title: c.title,
+            description: c.description,
+            videoId: videoIds.get(c.youtubeId)!,
+          },
+        });
+        for (const [sortOrder, ref] of c.items.entries()) {
+          await tx.collectionItem.create({
+            data: { collectionId: collection.id, momentId: await momentFor(ref), sortOrder },
+          });
+        }
+        imported++;
+      }
+
+      // Moments that no collection in the file refers to.
+      const referenced = new Set(data.collections.flatMap((c) => c.items));
+      for (const v of data.videos) {
+        const loose = v.moments.filter((m) => !referenced.has(m.ref));
+        if (!loose.length) continue;
+        const videoId = videoIds.get(v.youtubeId)!;
+        const have = new Set(
+          (await tx.moment.findMany({ where: { videoId }, include: momentInclude })).map((m) =>
+            momentFingerprint(toEditableHighlight(m)),
+          ),
+        );
+        for (const m of loose) {
+          const fingerprint = momentFingerprint(m);
+          if (have.has(fingerprint)) continue;
+          have.add(fingerprint);
+          await createMoment(tx, videoId, m);
+        }
+      }
+    },
+    { timeout: 120_000 },
+  );
+
+  return { imported, skipped };
 }

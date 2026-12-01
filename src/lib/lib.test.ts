@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { filterHighlights, parseTags } from "./search";
-import { formatDuration, formatTime, parseTime } from "./time";
+import { BOOKMARK_CLIP_SECONDS, formatDuration, formatTime, formatTimeInput, parseTime, totalDuration } from "./time";
 import { extractYouTubeId } from "./youtube/parse";
 
 describe("extractYouTubeId", () => {
@@ -38,7 +38,16 @@ describe("time helpers", () => {
   it("parses", () => {
     expect(parseTime("5:22")).toBe(322);
     expect(parseTime("1:02:05")).toBe(3725);
-    expect(parseTime("95.7")).toBe(95);
+    expect(formatTimeInput(65.4)).toBe("1:05.4");
+    expect(formatTimeInput(65)).toBe("1:05");
+    expect(parseTime(formatTimeInput(3725.5))).toBe(3725.5);
+    expect(totalDuration([{ startTime: 0, endTime: 10 }, { startTime: 50, endTime: null }])).toBe(10 + BOOKMARK_CLIP_SECONDS);
+    expect(parseTime("95.7")).toBe(95.7);
+    expect(parseTime("95.76")).toBe(95.8);
+    expect(parseTime("1:05.4")).toBe(65.4);
+    expect(parseTime("1:02:05.5")).toBe(3725.5);
+    expect(parseTime("1:5.4.2")).toBeNull();
+    expect(parseTime("1.5:30")).toBeNull();
     expect(parseTime("1:75")).toBeNull();
     expect(parseTime("abc")).toBeNull();
     expect(parseTime("")).toBeNull();

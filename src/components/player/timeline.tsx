@@ -9,7 +9,8 @@ interface TimelineSegment {
   id: string;
   title: string;
   startTime: number;
-  endTime: number;
+  /** null = bookmark: drawn as a thin marker. */
+  endTime: number | null;
 }
 
 interface TimelineProps {
@@ -71,13 +72,18 @@ export function Timeline({ duration, currentTime, segments, activeId, markStart 
         {segments.map((s, i) => (
           <div
             key={s.id}
-            title={`${s.title} · ${formatTime(s.startTime)}–${formatTime(s.endTime)}`}
+            title={
+              s.endTime === null
+                ? `${s.title} · bookmark at ${formatTime(s.startTime)}`
+                : `${s.title} · ${formatTime(s.startTime)}–${formatTime(s.endTime)}`
+            }
             className={cn(
               "pointer-events-none absolute inset-y-2 min-w-[3px] rounded-[3px] opacity-60 transition-opacity",
               highlightColor(i).bar,
+              s.endTime === null && "inset-y-1 w-[3px]",
               s.id === activeId && "inset-y-1 opacity-100 ring-2 ring-foreground/70",
             )}
-            style={{ left: pct(s.startTime), width: pct(s.endTime - s.startTime) }}
+            style={{ left: pct(s.startTime), width: s.endTime === null ? undefined : pct(s.endTime - s.startTime) }}
           />
         ))}
 

@@ -17,7 +17,7 @@ import { useHighlightPlayback } from "@/hooks/use-highlight-playback";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { useYouTubePlayer } from "@/hooks/use-youtube-player";
 import { ApiError, apiFetch } from "@/lib/api-client";
-import { formatTime } from "@/lib/time";
+import { formatTime, roundTenth } from "@/lib/time";
 import { createId } from "@/lib/utils";
 import type { ProjectDTO } from "@/types";
 import { MarkerPanel } from "./marker-panel";
@@ -97,13 +97,13 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
   const nameRef = useRef<HTMLInputElement>(null);
 
   const markStartNow = useCallback(() => {
-    const t = Math.floor(controls.getCurrentTime());
+    const t = roundTenth(controls.getCurrentTime());
     setMarkStart(t);
     setMarkEnd((end) => (end !== null && end <= t ? null : end));
   }, [controls]);
 
   const markEndNow = useCallback(() => {
-    const t = Math.ceil(controls.getCurrentTime());
+    const t = roundTenth(controls.getCurrentTime());
     if (markStart !== null && t <= markStart) {
       toast.error("End must be after the start marker", { description: `Start is at ${formatTime(markStart)}.` });
       return;
@@ -116,8 +116,8 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
       toast.error("Mark a start point first", { description: "Press S at the moment the highlight begins." });
       return;
     }
-    let end = markEnd ?? Math.ceil(controls.getCurrentTime());
-    if (duration > 0) end = Math.min(end, Math.ceil(duration));
+    let end = markEnd ?? roundTenth(controls.getCurrentTime());
+    if (duration > 0) end = Math.min(end, roundTenth(duration));
     if (end <= markStart) {
       toast.error("End must be after start", { description: "Play forward, then press E to mark the end." });
       return;
@@ -347,6 +347,7 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
         showLink={!desktop}
         shareId={project.shareId}
         title={draft.title}
+        description={project.description}
         youtubeId={project.youtubeId}
         videoTitle={project.videoTitle}
         channelName={project.channelName}

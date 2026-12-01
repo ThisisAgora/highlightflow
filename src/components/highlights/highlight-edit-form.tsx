@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { parseTags } from "@/lib/search";
-import { formatTime, parseTime } from "@/lib/time";
+import { formatTimeInput, parseTime, roundTenth } from "@/lib/time";
 import type { EditableHighlight } from "@/types";
 
 export type HighlightPatch = Pick<EditableHighlight, "title" | "startTime" | "endTime" | "notes" | "tags">;
@@ -22,8 +22,8 @@ interface HighlightEditFormProps {
 
 export function HighlightEditForm({ highlight, duration, getCurrentTime, onSave, onCancel }: HighlightEditFormProps) {
   const [title, setTitle] = useState(highlight.title);
-  const [start, setStart] = useState(formatTime(highlight.startTime));
-  const [end, setEnd] = useState(formatTime(highlight.endTime));
+  const [start, setStart] = useState(formatTimeInput(highlight.startTime));
+  const [end, setEnd] = useState(highlight.endTime === null ? "" : formatTimeInput(highlight.endTime));
   const [notes, setNotes] = useState(highlight.notes);
   const [tags, setTags] = useState(highlight.tags.join(", "));
   const [error, setError] = useState<string | null>(null);
@@ -32,22 +32,22 @@ export function HighlightEditForm({ highlight, duration, getCurrentTime, onSave,
 
   const submit = () => {
     const startTime = parseTime(start);
-    const endTime = parseTime(end);
+    // A blank end makes this a bookmark: a single point in time.
+    const endTime = end.trim() ? parseTime(end) : null;
     if (!title.trim()) return setError("Give the highlight a name.");
-    if (startTime === null || endTime === null) return setError("Use times like 1:05 or 1:02:05.");
-    if (endTime <= startTime) return setError("End must be after start.");
+    if (startTime === null || (end.trim() && endTime === null)) return setError("Use times like 1:05, 1:05.4 or 1:02:05.");
+    if (endTime !== null && endTime <= startTime) return setError("End must be after start.");
     if (duration > 0 && startTime >= duration) return setError("Start is past the end of the video.");
     onSave({
       title: title.trim(),
       startTime,
-      endTime: duration > 0 ? Math.min(endTime, Math.ceil(duration)) : endTime,
+      endTime: endTime !== null && duration > 0 ? Math.min(endTime, roundTenth(duration)) : endTime,
       notes: notes.trim(),
       tags: parseTags(tags),
     });
   };
 
-  const setToNow = (setter: (v: string) => void, round: (n: number) => number) => () =>
-    setter(formatTime(round(getCurrentTime())));
+  const setToNow = (setter: (v: string) => void) => () => setter(formatTimeInput(roundTenth(getCurrentTime())));
 
   return (
     <form
@@ -72,26 +72,30 @@ export function HighlightEditForm({ highlight, duration, getCurrentTime, onSave,
       <div className="grid grid-cols-2 gap-2">
         {(
           [
-            ["start", "Start", start, setStart, Math.floor],
-            ["end", "End", end, setEnd, Math.ceil],
+            ["start", "Start", start, setStart, false],
+            ["end", "End", end, setEnd, true],
           ] as const
-        ).map(([key, label, value, setter, round]) => (
+        ).map(([key, label, value, setter, optional]) => (
           <div key={key} className="space-y-1">
-            <Label htmlFor={`${idPrefix}-${key}`}>{label}</Label>
+            <Label htmlFor={`${idPrefix}-${key}`}>
+              {label}
+              {optional && <span className="font-normal text-muted-foreground"> (blank = bookmark)</span>}
+            </Label>
             <div className="flex gap-1">
               <Input
                 id={`${idPrefix}-${key}`}
                 value={value}
                 onChange={(e) => setter(e.target.value)}
                 className="font-mono"
-                inputMode="numeric"
-                aria-invalid={parseTime(value) === null}
+                inputMode="decimal"
+                placeholder={optional ? "—" : undefined}
+                aria-invalid={!(optional && !value.trim()) && parseTime(value) === null}
               />
               <Button
                 variant="outline"
                 size="icon"
                 className="shrink-0"
-                onClick={setToNow(setter, round)}
+                onClick={setToNow(setter)}
                 title={`Set ${label.toLowerCase()} to the current time`}
               >
                 <Crosshair />

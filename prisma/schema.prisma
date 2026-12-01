@@ -3,9 +3,17 @@
 // Only metadata and timestamps are stored. No video, audio, or caption content
 // is ever persisted — the original YouTube video remains the single source.
 //
+// The library:
+//   Video          one row per YouTube video, with its own notes.
+//   Moment         a timestamp on a video: start, optional end (no end = a
+//                  bookmark), title, notes, tags. Stored once.
+//   Collection     what the UI calls a project or highlight reel. It points at
+//                  moments (CollectionItem) rather than copying them, so one
+//                  moment can sit in several collections.
+//   Tag            library-wide tags, shared across moments.
+//
 // Migrating to PostgreSQL: change `provider` to "postgresql", point DATABASE_URL
-// at your Postgres instance and run `npx prisma migrate dev`. Optionally convert
-// `Highlight.tags` to `String[]` (see note below).
+// at your Postgres instance and run `npx prisma migrate dev`.
 
 generator client {
   provider = "prisma-client-js"
@@ -16,48 +24,94 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-model VideoProject {
-  /// Doubles as the edit capability until auth exists; the app sets it to a
-  /// 128-bit random token (src/server/tokens.ts). The default is a fallback.
-  id              String      @id @default(uuid())
-  /// Public, read-only identifier used in share links. Kept separate from `id`
-  /// so a share link never grants edit access. Also a random token.
-  shareId         String      @unique @default(uuid())
-  /// Reserved for authentication (Clerk / Auth.js). Null = unowned (MVP).
-  ownerId         String?
-  youtubeId       String
-  /// User-facing project title (defaults to the video title).
+model Video {
+  id              String       @id @default(cuid())
+  /// One row per video in the library. (Single user for now; when accounts
+  /// arrive this becomes unique per owner.)
+  youtubeId       String       @unique
+  /// Metadata from YouTube oEmbed / the IFrame player.
   title           String?
-  /// Original video metadata from YouTube oEmbed / the IFrame player.
-  videoTitle      String?
   channelName     String?
   thumbnailUrl    String?
   durationSeconds Int?
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
-  highlights      Highlight[]
-
-  @@index([ownerId])
-  @@index([youtubeId])
+  /// The user's notes about the whole video (summary, key takeaways).
+  notes           String       @default("")
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  moments         Moment[]
+  collections     Collection[]
 }
 
-model Highlight {
-  id        String       @id @default(cuid())
-  projectId String
-  title     String
-  /// Whole seconds from the start of the video.
-  startTime Int
-  endTime   Int
-  sortOrder Int
-  notes     String       @default("")
-  /// JSON-encoded string array (SQLite has no scalar lists).
-  /// On PostgreSQL this can become `String[]`.
-  tags      String       @default("[]")
-  /// "manual" | "ai" — lets AI-generated highlights be told apart later.
-  source    String       @default("manual")
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-  project   VideoProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+model Moment {
+  id          String           @id @default(cuid())
+  videoId     String
+  title       String
+  /// Seconds from the start of the video, to a tenth of a second.
+  startTime   Float
+  /// Null for a bookmark (a single point in time); otherwise after startTime.
+  endTime     Float?
+  notes       String           @default("")
+  /// "manual" | "ai" — lets AI-generated moments be told apart later.
+  source      String           @default("manual")
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  video       Video            @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  tags        MomentTag[]
+  collections CollectionItem[]
 
-  @@index([projectId, sortOrder])
+  @@index([videoId, startTime])
+}
+
+model Tag {
+  id      String      @id @default(cuid())
+  /// As the user first typed it.
+  name    String
+  /// Lower-cased name: tags are matched case-insensitively.
+  key     String      @unique
+  moments MomentTag[]
+}
+
+model MomentTag {
+  momentId String
+  tagId    String
+  moment   Moment @relation(fields: [momentId], references: [id], onDelete: Cascade)
+  tag      Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([momentId, tagId])
+  @@index([tagId])
+}
+
+model Collection {
+  /// Doubles as the edit capability until auth exists; the app sets it to a
+  /// 128-bit random token (src/server/tokens.ts). Existing project ids were kept.
+  id          String           @id @default(uuid())
+  /// Public, read-only identifier used in share links. Kept separate from `id`
+  /// so a share link never grants edit access.
+  shareId     String           @unique @default(uuid())
+  /// Reserved for authentication (Clerk / Auth.js). Null = unowned (MVP).
+  ownerId     String?
+  title       String
+  description String           @default("")
+  /// The video this collection is edited against. Every collection has one
+  /// today; nullable so mixed-video reels can come later.
+  videoId     String?
+  video       Video?           @relation(fields: [videoId], references: [id], onDelete: SetNull)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  items       CollectionItem[]
+
+  @@index([ownerId])
+  @@index([videoId])
+}
+
+model CollectionItem {
+  collectionId String
+  momentId     String
+  sortOrder    Int
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  moment       Moment     @relation(fields: [momentId], references: [id], onDelete: Cascade)
+
+  @@id([collectionId, momentId])
+  @@index([collectionId, sortOrder])
+  @@index([momentId])
 }

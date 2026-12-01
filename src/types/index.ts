@@ -1,13 +1,16 @@
 export type HighlightSource = "manual" | "ai";
 
-/** A highlight as edited on the client and sent to the API. */
+/**
+ * A moment as edited on the client and sent to the API. The UI still calls
+ * them highlights; in the database they are Moments, shared across collections.
+ */
 export interface EditableHighlight {
   id: string;
   title: string;
-  /** Whole seconds. */
+  /** Seconds, to a tenth of a second. */
   startTime: number;
-  /** Whole seconds, always greater than startTime. */
-  endTime: number;
+  /** Seconds (tenths), after startTime — or null for a bookmark (a single point). */
+  endTime: number | null;
   notes: string;
   tags: string[];
   source: HighlightSource;
@@ -18,9 +21,11 @@ export interface HighlightDTO extends EditableHighlight {
   sortOrder: number;
 }
 
+/** A project is a Collection of moments on one video. */
 interface ProjectBase {
   youtubeId: string;
   title: string;
+  description: string;
   videoTitle: string | null;
   channelName: string | null;
   thumbnailUrl: string | null;

@@ -143,7 +143,7 @@ Changes autosave about a second after you stop editing. **Save Project** (or `Ct
 
 ```
 prisma/
-  schema.prisma                  VideoProject + Highlight models
+  schema.prisma                  Video, Moment, Collection(+Item), Tag — see "Data model"
   migrations/                    SQL migrations (SQLite)
 src/
   app/
@@ -170,6 +170,25 @@ src/
   server/                        server-only: Prisma, repositories, auth, AI hooks
 ```
 
+### Data model
+
+Everything lives in one library (`prisma/schema.prisma`):
+
+- **Video**: one row per YouTube video, with its own `notes`.
+- **Moment**: a timestamp on a video. `startTime` and `endTime` are seconds to a
+  tenth of a second, and `endTime` is null for a **bookmark** (a single point,
+  which plays for 30 s in a reel). Each moment has a title, notes, tags and a source.
+- **Collection**: what the UI calls a *project* or reel. It holds an ordered list
+  of moments (`CollectionItem`) instead of copying them, so one moment can be in
+  several collections and editing it changes it everywhere. Deleting a collection
+  also deletes moments that no other collection holds.
+- **Tag**: shared across the library and matched case-insensitively (`MomentTag`
+  joins tags to moments).
+
+The 2026-12-01 migration (`20261201120000_library_model`) converted the old
+`VideoProject` and `Highlight` tables, keeping project and share ids so existing
+links still work. The desktop app backs up the database before any migration runs.
+
 ### Playback engine
 
 `src/lib/playback/engine.ts` keeps a queue of `{start, end}` segments and
@@ -195,16 +214,19 @@ without a browser (`src/lib/playback/engine.test.ts`).
 | GET    | `/api/projects`                           | Recent projects                                   |
 | POST   | `/api/projects` `{url}`                   | Create from a YouTube URL (fetches oEmbed metadata) |
 | GET    | `/api/projects/:id`                       | Full editable project                             |
-| PATCH  | `/api/projects/:id` `{title?, durationSeconds?}` | Update metadata                            |
-| PUT    | `/api/projects/:id` `{title?, durationSeconds?, highlights[]}` | Save the whole document (used by autosave, transactional) |
-| DELETE | `/api/projects/:id`                       | Delete project + highlights                       |
+| PATCH  | `/api/projects/:id` `{title?, description?, durationSeconds?}` | Update metadata              |
+| PUT    | `/api/projects/:id` `{title?, description?, durationSeconds?, highlights[], expectedUpdatedAt?}` | Save the whole document (used by autosave, transactional; 409 if changed elsewhere) |
+| DELETE | `/api/projects/:id`                       | Delete project (+ moments no other project holds) |
 | GET    | `/api/projects/:id/highlights`            | List highlights                                   |
 | POST   | `/api/projects/:id/highlights`            | Append a highlight                                |
 | PUT    | `/api/projects/:id/highlights/reorder` `{ids}` | Reorder                                      |
 | PATCH  | `/api/highlights/:id`                     | Update a highlight                                |
 | DELETE | `/api/highlights/:id`                     | Delete a highlight                                |
 | GET    | `/api/share/:shareId`                     | Public read-only project (never exposes the edit id) |
-| POST   | `/api/projects/import`                    | Create a project from an exported `.highlights.json` file |
+| POST   | `/api/projects/import`                    | Create a project from an exported `.highlights.json` file (v1 or v2) |
+| GET    | `/api/library`                            | Whole library as one `highlightflow-library` file (v2) |
+| POST   | `/api/library`                            | Import a library file (v1 or v2); skips projects already present |
+| POST   | `/api/backup`                             | Desktop only: back up the database now            |
 | GET    | `/api/health`                             | Readiness probe (used by the desktop shell)       |
 | POST   | `/api/projects/:id/ai-highlights`         | AI extension point — returns `501` for now        |
 
@@ -249,14 +271,14 @@ and get an "AI" badge.
 1. In `prisma/schema.prisma`, set `provider = "postgresql"`.
 2. Set `DATABASE_URL="postgresql://user:pass@host:5432/highlightflow"`.
 3. Delete `prisma/migrations` (they're SQLite-specific) and run `npx prisma migrate dev --name init`.
-4. Optional: change `Highlight.tags` to `String[]` and drop the JSON encode/decode in `src/server/projects.ts`.
+4. `Video.youtubeId` and `Tag.key` are unique library-wide (single user). Make them unique per owner when you add accounts.
 
-No application code depends on SQLite.
+Application code doesn't depend on SQLite, apart from the desktop backups (`VACUUM INTO`) and the data-moving SQL in the Phase 2 migration.
 
 ---
 
 ## Known limitations
 
-- Playback precision is roughly ±0.1 s, the limit of polling the IFrame API. Timestamps are stored in whole seconds.
+- Playback precision is roughly ±0.1 s, the limit of polling the IFrame API. Timestamps are stored to a tenth of a second.
 - Videos whose owners disable embedding can't be played. The player shows a clear message.
 - In background tabs, browsers throttle timers to about 1 s, so clip transitions can overshoot slightly while the tab is hidden.

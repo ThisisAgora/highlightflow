@@ -1,4 +1,5 @@
 ﻿import { describe, expect, it } from "vitest";
+import { BOOKMARK_CLIP_SECONDS } from "@/lib/time";
 import { PlayerState } from "@/lib/youtube/player-state";
 import { HighlightPlaybackEngine, SEEK_TIMEOUT_MS, type PlayerAdapter } from "./engine";
 
@@ -35,6 +36,22 @@ function setup() {
 }
 
 describe("HighlightPlaybackEngine", () => {
+  it("plays a bookmark (no end) for BOOKMARK_CLIP_SECONDS, then moves on", () => {
+    const { player, engine } = setup();
+    engine.start([
+      { id: "bm", startTime: 100.5, endTime: null },
+      { id: "b", startTime: 200, endTime: 210 },
+    ]);
+    expect(player.seeks).toEqual([100.5]);
+    engine.tick(); // the seek lands
+    player.time = 100.5 + BOOKMARK_CLIP_SECONDS - 1;
+    engine.tick();
+    expect(engine.getSnapshot().segmentId).toBe("bm");
+    player.time = 100.5 + BOOKMARK_CLIP_SECONDS;
+    engine.tick();
+    expect(engine.getSnapshot().segmentId).toBe("b");
+  });
+
   it("seeks to the first segment and plays", () => {
     const { player, engine } = setup();
     engine.start(segments);

@@ -3,7 +3,7 @@
 import { Play, SkipBack, SkipForward, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { HighlightPlayback } from "@/hooks/use-highlight-playback";
-import { formatDuration, totalDuration } from "@/lib/time";
+import { clipEnd, formatDuration, totalDuration } from "@/lib/time";
 import { clamp } from "@/lib/utils";
 import type { EditableHighlight } from "@/types";
 
@@ -31,7 +31,7 @@ export function PlaybackControls({ playback, highlights, currentTime, canPlay, o
     );
   }
 
-  const progress = clamp((currentTime - segment.startTime) / (segment.endTime - segment.startTime), 0, 1);
+  const progress = clamp((currentTime - segment.startTime) / (clipEnd(segment) - segment.startTime), 0, 1);
   const single = playback.mode === "single";
 
   return (
