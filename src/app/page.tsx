@@ -1,4 +1,5 @@
 import { Bookmark, Play, Share2 } from "lucide-react";
+import { ExportLibraryButton } from "@/components/home/export-library-button";
 import { ImportButton } from "@/components/home/import-button";
 import { NewProjectForm } from "@/components/home/new-project-form";
 import { ProjectCard } from "@/components/home/project-card";
@@ -39,7 +40,10 @@ export default async function HomePage() {
     <div className="min-h-dvh">
       <header className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 lg:px-6">
         <Logo />
-        <ImportButton />
+        <div className="flex items-center gap-2">
+          {projects.length > 0 && <ExportLibraryButton />}
+          <ImportButton />
+        </div>
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pb-24 lg:px-6">

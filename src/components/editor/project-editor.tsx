@@ -23,6 +23,7 @@ import type { ProjectDTO } from "@/types";
 import { MarkerPanel } from "./marker-panel";
 import { editorReducer, initEditorState, type ProjectDraft } from "./project-reducer";
 import { SaveIndicator } from "./save-indicator";
+import { SaveProblemBanner } from "./save-problem-banner";
 import { ShareDialog } from "./share-dialog";
 import { ProjectTitleInput } from "./project-title-input";
 
@@ -51,16 +52,23 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
   useEffect(() => sync(highlights), [highlights, sync]);
 
   /* ---- Persistence ---- */
+  // The server's updatedAt as of our last load/save: lets the server refuse a
+  // save that would overwrite changes made in another window (409).
+  const serverUpdatedAt = useRef(project.updatedAt);
+  const overwriteNext = useRef(false);
   const save = useCallback(
     async (d: ProjectDraft) => {
-      await apiFetch(`/api/projects/${project.id}`, {
+      const saved = await apiFetch<ProjectDTO>(`/api/projects/${project.id}`, {
         method: "PUT",
         json: {
           title: d.title.trim() || "Untitled video",
           durationSeconds: d.durationSeconds ?? undefined,
           highlights: d.highlights,
+          expectedUpdatedAt: overwriteNext.current ? undefined : serverUpdatedAt.current,
         },
       });
+      serverUpdatedAt.current = saved.updatedAt;
+      overwriteNext.current = false;
     },
     [project.id],
   );
@@ -69,7 +77,17 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
   const saveNow = useCallback(async () => {
     const ok = await autosave.flush();
     if (ok) toast.success("Project saved");
-    else toast.error("Couldn't save the project", { description: "Check your connection and try again." });
+  }, [autosave]);
+
+  const keepMyVersion = useCallback(async () => {
+    overwriteNext.current = true;
+    autosave.resolveConflict();
+    if (await autosave.flush()) toast.success("Saved your version");
+  }, [autosave]);
+
+  const loadOtherVersion = useCallback(() => {
+    autosave.discardUnsaved();
+    window.location.reload();
   }, [autosave]);
 
   /* ---- Markers ---- */
@@ -235,6 +253,13 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
           <ProjectTitleInput value={draft.title} onCommit={(title) => dispatch({ type: "setTitle", title })} className="max-w-xl" />
           <SaveIndicator status={autosave.status} className="ml-auto hidden sm:inline-flex" />
         </div>
+        <SaveProblemBanner
+          status={autosave.status}
+          problem={autosave.problem}
+          onRetry={() => void autosave.flush()}
+          onKeepMine={() => void keepMyVersion()}
+          onLoadOther={loadOtherVersion}
+        />
       </header>
 
       <main className="mx-auto grid w-full max-w-[1600px] flex-1 gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-6 lg:p-6">

@@ -59,6 +59,12 @@ export const saveProjectSchema = z.object({
   title: projectTitle.optional(),
   durationSeconds: duration.optional(),
   highlights: z.array(highlightInputSchema).max(500),
+  /**
+   * The project's `updatedAt` when this editor last loaded or saved it. If the
+   * project has changed since (another window saved), the save is refused with
+   * 409 instead of overwriting. Omit to overwrite deliberately.
+   */
+  expectedUpdatedAt: z.string().datetime().optional(),
 });
 
 export const reorderSchema = z.object({

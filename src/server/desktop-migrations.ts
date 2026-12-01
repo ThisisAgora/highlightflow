@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
+import { backupDatabase, backupDir } from "./sqlite-backup";
 
 /**
  * Applies prisma/migrations/*\/migration.sql to the desktop database on startup.
@@ -23,6 +24,14 @@ export async function runDesktopMigrations(migrationsDir: string) {
       .filter((e) => e.isDirectory() && !applied.has(e.name))
       .map((e) => e.name)
       .sort();
+
+    // Back up an existing library before changing its schema. A fresh install
+    // (nothing applied yet) has nothing to protect. If the backup fails, stop:
+    // better to refuse to start than to migrate without a way back.
+    if (pending.length > 0 && applied.size > 0 && backupDir()) {
+      const file = await backupDatabase(prisma, "premigration");
+      console.log(`[migrations] backed up the database to ${file}`);
+    }
 
     for (const name of pending) {
       const sql = await readFile(path.join(migrationsDir, name, "migration.sql"), "utf8");

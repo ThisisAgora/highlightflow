@@ -13,6 +13,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
+const backups = require("./backups.cjs");
 
 // Keep the YouTube player running when the window is minimised or covered,
 // so a highlight reel keeps playing (and switching clips) in the background.
@@ -26,6 +27,8 @@ const projectRoot = path.join(__dirname, "..");
 let serverProcess = null;
 let mainWindow = null;
 let baseUrl = null;
+/** Set while the shell itself navigates away after saving, so the page's unsaved-changes guard is skipped. */
+let allowUnload = false;
 
 /* ------------------------------------------------------------------ */
 /* Server                                                              */
@@ -45,11 +48,33 @@ function getFreePort() {
 
 function dataPaths() {
   const userData = app.getPath("userData");
+  if (!isPackaged) {
+    // Dev uses DATABASE_URL="file:./dev.db" from .env (relative to prisma/).
+    return {
+      userData,
+      database: path.join(projectRoot, "prisma", "dev.db"),
+      backupDir: path.join(projectRoot, "prisma", "backups"),
+      logFile: path.join(userData, "logs", "server.log"),
+    };
+  }
   return {
     userData,
     database: path.join(userData, "highlights.db"),
+    backupDir: path.join(userData, "backups"),
     logFile: path.join(userData, "logs", "server.log"),
   };
+}
+
+/** Launch backup + pruning. Runs before the server opens the database; never blocks startup. */
+function backUpOnLaunch() {
+  const { database, backupDir } = dataPaths();
+  try {
+    const file = backups.createDailyBackup({ database, backupDir });
+    const removed = backups.pruneBackups(backupDir);
+    if (file) console.log(`[backups] saved ${path.basename(file)}${removed.length ? `, pruned ${removed.length}` : ""}`);
+  } catch (err) {
+    console.error("[backups] launch backup failed", err);
+  }
 }
 
 function startServer(port) {
@@ -60,6 +85,7 @@ function startServer(port) {
     PORT: String(port),
     HOSTNAME: "127.0.0.1",
     NEXT_TELEMETRY_DISABLED: "1",
+    HIGHLIGHTFLOW_BACKUP_DIR: dataPaths().backupDir,
   };
 
   let command;
@@ -117,6 +143,139 @@ function stopServer() {
     serverProcess.kill();
   }
   serverProcess = null;
+}
+
+/** Starts the server on a fresh port and waits until it answers. */
+async function bootServer() {
+  const port = await getFreePort();
+  baseUrl = `http://127.0.0.1:${port}`;
+  serverProcess = startServer(port);
+  await waitForServer(baseUrl, serverProcess, isPackaged ? 60_000 : 180_000);
+}
+
+/* ------------------------------------------------------------------ */
+/* Saving & backups                                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Asks the page to save any pending edits (see useAutosave). Resolves true when
+ * everything is saved or there's nothing to save, false if saving failed.
+ */
+async function flushRenderer(win) {
+  if (!win || win.isDestroyed()) return true;
+  try {
+    const result = await Promise.race([
+      win.webContents.executeJavaScript(
+        "typeof window.__highlightflowFlush === 'function' ? window.__highlightflowFlush() : true",
+        true,
+      ),
+      new Promise((resolve) => setTimeout(() => resolve(false), 10_000)),
+    ]);
+    return result !== false;
+  } catch {
+    return true; // page not loaded (e.g. the startup screen): nothing to save
+  }
+}
+
+/** Retries a file operation briefly: Windows can hold the database a moment after the server exits. */
+async function withFileRetries(fn) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return fn();
+    } catch (err) {
+      if (attempt >= 10 || !["EBUSY", "EPERM"].includes(err?.code)) throw err;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+}
+
+async function backUpNow() {
+  const win = mainWindow;
+  if (!baseUrl) return;
+  await flushRenderer(win);
+  try {
+    const res = await fetch(`${baseUrl}/api/backup`, { method: "POST" });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `The server answered ${res.status}.`);
+    const { response } = await dialog.showMessageBox(win, {
+      type: "info",
+      title: "Backup saved",
+      message: "Your library has been backed up.",
+      detail: body.file,
+      buttons: ["OK", "Show in Folder"],
+      defaultId: 0,
+    });
+    if (response === 1) shell.showItemInFolder(body.file);
+  } catch (err) {
+    dialog.showErrorBox("Backup failed", err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function restoreFromBackup() {
+  const win = mainWindow;
+  if (!win) return;
+  const { database, backupDir } = dataPaths();
+  fs.mkdirSync(backupDir, { recursive: true });
+
+  const pick = await dialog.showOpenDialog(win, {
+    title: "Restore from backup",
+    defaultPath: backupDir,
+    properties: ["openFile"],
+    filters: [{ name: "HighlightFlow backups", extensions: ["db"] }],
+  });
+  const backupFile = pick.filePaths[0];
+  if (pick.canceled || !backupFile) return;
+
+  const { response } = await dialog.showMessageBox(win, {
+    type: "warning",
+    title: "Restore from backup",
+    message: `Replace your library with “${path.basename(backupFile)}”?`,
+    detail:
+      "Everything currently in HighlightFlow will be replaced by this backup. " +
+      "A copy of your current library is saved in the backups folder first, so you can undo this by restoring that copy.",
+    buttons: ["Cancel", "Restore"],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (response !== 1) return;
+
+  await flushRenderer(win);
+  allowUnload = true;
+  await win.loadURL(LOADING_HTML).catch(() => {});
+  allowUnload = false;
+  stopServer();
+
+  let safetyCopy = null;
+  let failure = null;
+  try {
+    safetyCopy = await withFileRetries(() => backups.restoreDatabase({ database, backupFile, backupDir }));
+  } catch (err) {
+    failure = err;
+  }
+
+  try {
+    await bootServer();
+    await win.loadURL(baseUrl);
+  } catch (err) {
+    dialog.showErrorBox("HighlightFlow couldn't restart", err instanceof Error ? err.message : String(err));
+    app.quit();
+    return;
+  }
+
+  if (failure) {
+    dialog.showErrorBox(
+      "Restore failed",
+      `${failure instanceof Error ? failure.message : failure}` +
+        (safetyCopy ? `\n\nYour library before the restore was saved as ${path.basename(safetyCopy)}.` : ""),
+    );
+  } else {
+    void dialog.showMessageBox(win, {
+      type: "info",
+      title: "Library restored",
+      message: `Restored “${path.basename(backupFile)}”.`,
+      detail: safetyCopy ? `Your previous library was saved as ${path.basename(safetyCopy)}.` : undefined,
+    });
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -184,11 +343,66 @@ function createWindow() {
     openExternal(url);
   });
 
+  // The page blocks unload while it has unsaved edits (beforeunload). Electron
+  // would silently cancel the navigation, so ask instead.
+  win.webContents.on("will-prevent-unload", (event) => {
+    if (allowUnload) {
+      event.preventDefault(); // leave anyway
+      return;
+    }
+    const choice = dialog.showMessageBoxSync(win, {
+      type: "warning",
+      title: "Unsaved changes",
+      message: "Your latest changes haven't been saved.",
+      detail: "Leave this page anyway? Those changes will be lost.",
+      buttons: ["Stay", "Leave"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (choice === 1) event.preventDefault();
+  });
+
+  // Closing waits for the last save. If it fails, the user decides.
+  let closing = false;
+  win.on("close", (event) => {
+    if (closing) return;
+    event.preventDefault();
+    closing = true;
+    void (async () => {
+      const saved = await flushRenderer(win);
+      if (!saved) {
+        const { response } = await dialog.showMessageBox(win, {
+          type: "warning",
+          title: "Unsaved changes",
+          message: "Your latest changes couldn't be saved.",
+          detail: "If you close now, those changes will be lost. Keep HighlightFlow open to retry.",
+          buttons: ["Keep Open", "Close Anyway"],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (response === 0) {
+          closing = false;
+          return;
+        }
+      }
+      win.destroy(); // skips beforeunload: everything is saved, or the user chose to discard
+    })();
+  });
+
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
+    if (BrowserWindow.getAllWindows().length === 0) app.quit();
   });
 
   return win;
+}
+
+/** File → Library: save first, then go home. */
+async function openLibrary() {
+  const win = mainWindow;
+  if (!win || !baseUrl) return;
+  await flushRenderer(win);
+  await win.loadURL(baseUrl).catch(() => {}); // a "Stay" answer to the unsaved-changes prompt rejects
 }
 
 function buildMenu() {
@@ -196,7 +410,18 @@ function buildMenu() {
     {
       label: "File",
       submenu: [
-        { label: "Library", accelerator: "CmdOrCtrl+Shift+L", click: () => baseUrl && mainWindow?.loadURL(baseUrl) },
+        { label: "Library", accelerator: "CmdOrCtrl+Shift+L", click: () => void openLibrary() },
+        { type: "separator" },
+        { label: "Back Up Now", click: () => void backUpNow() },
+        { label: "Restore from Backup…", click: () => void restoreFromBackup() },
+        {
+          label: "Open Backups Folder",
+          click: () => {
+            const { backupDir } = dataPaths();
+            fs.mkdirSync(backupDir, { recursive: true });
+            void shell.openPath(backupDir);
+          },
+        },
         { type: "separator" },
         {
           label: "Open Data Folder",
@@ -265,11 +490,10 @@ if (!app.requestSingleInstanceLock()) {
     mainWindow = createWindow();
     await mainWindow.loadURL(LOADING_HTML);
 
+    backUpOnLaunch();
+
     try {
-      const port = await getFreePort();
-      baseUrl = `http://127.0.0.1:${port}`;
-      serverProcess = startServer(port);
-      await waitForServer(baseUrl, serverProcess, isPackaged ? 60_000 : 180_000);
+      await bootServer();
       await mainWindow?.loadURL(baseUrl);
     } catch (err) {
       const detail = isPackaged ? `\n\nDetails are in ${dataPaths().logFile}` : "";
@@ -279,6 +503,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("window-all-closed", () => app.quit());
-  app.on("before-quit", stopServer);
+  // will-quit, not before-quit: before-quit fires before windows close, which
+  // would kill the server while the window is still saving its last edits.
+  app.on("will-quit", stopServer);
   process.on("exit", stopServer);
 }

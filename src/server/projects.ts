@@ -8,7 +8,13 @@ import type {
   ProjectSummaryDTO,
   PublicProjectDTO,
 } from "@/types";
-import type { ExportFile } from "@/lib/export-format";
+import { buildExportedProject, type ExportedProject } from "@/lib/export-format";
+import {
+  buildLibraryFile,
+  projectFingerprint,
+  type LibraryFile,
+  type LibraryImportResult,
+} from "@/lib/library-format";
 import type { HighlightInput, HighlightPatch, SaveProjectInput } from "@/lib/validators";
 import { youTubeThumbnailUrl } from "@/lib/youtube/parse";
 import { canEditProject, getCurrentUser } from "./auth";
@@ -119,35 +125,97 @@ export async function createProject(youtubeId: string): Promise<ProjectDTO> {
   return toProjectDTO(project);
 }
 
+/** Prisma create data for a project recreated from an export (always new ids). */
+function importedProjectData(file: ExportedProject, ownerId: string | null): Prisma.VideoProjectCreateInput {
+  return {
+    id: secureToken(),
+    shareId: secureToken(),
+    youtubeId: file.video.youtubeId,
+    ownerId,
+    title: file.project.title,
+    videoTitle: file.video.title ?? null,
+    channelName: file.video.channelName ?? null,
+    thumbnailUrl: youTubeThumbnailUrl(file.video.youtubeId),
+    durationSeconds: file.video.durationSeconds ?? null,
+    highlights: {
+      create: file.highlights.map((h, sortOrder) => ({
+        title: h.title,
+        startTime: h.startTime,
+        endTime: h.endTime,
+        sortOrder,
+        notes: h.notes,
+        tags: encodeTags(h.tags),
+        source: h.source,
+      })),
+    },
+  };
+}
+
 /** Recreates a project from an exported `.highlights.json` file (new ids). */
-export async function importProject(file: ExportFile): Promise<ProjectDTO> {
+export async function importProject(file: ExportedProject): Promise<ProjectDTO> {
   const user = await getCurrentUser();
   const project = await prisma.videoProject.create({
-    data: {
-      id: secureToken(),
-      shareId: secureToken(),
-      youtubeId: file.video.youtubeId,
-      ownerId: user?.id ?? null,
-      title: file.project.title,
-      videoTitle: file.video.title ?? null,
-      channelName: file.video.channelName ?? null,
-      thumbnailUrl: youTubeThumbnailUrl(file.video.youtubeId),
-      durationSeconds: file.video.durationSeconds ?? null,
-      highlights: {
-        create: file.highlights.map((h, sortOrder) => ({
-          title: h.title,
-          startTime: h.startTime,
-          endTime: h.endTime,
-          sortOrder,
-          notes: h.notes,
-          tags: encodeTags(h.tags),
-          source: h.source,
-        })),
-      },
-    },
+    data: importedProjectData(file, user?.id ?? null),
     include: withOrderedHighlights,
   });
   return toProjectDTO(project);
+}
+
+/* ------------------------------------------------------------------ */
+/* Whole library                                                       */
+/* ------------------------------------------------------------------ */
+
+async function libraryProjects(): Promise<ExportedProject[]> {
+  const user = await getCurrentUser();
+  const projects = await prisma.videoProject.findMany({
+    where: { ownerId: user?.id ?? null },
+    orderBy: { createdAt: "asc" },
+    include: withOrderedHighlights,
+  });
+  return projects.map((p) =>
+    buildExportedProject({
+      title: p.title ?? p.videoTitle ?? "Untitled video",
+      youtubeId: p.youtubeId,
+      videoTitle: p.videoTitle,
+      channelName: p.channelName,
+      durationSeconds: p.durationSeconds,
+      highlights: p.highlights.map(toEditableHighlight),
+    }),
+  );
+}
+
+/** Every project in the library, with highlights, notes and tags. */
+export async function exportLibrary(): Promise<LibraryFile> {
+  const file = buildLibraryFile([]);
+  return { ...file, projects: await libraryProjects() };
+}
+
+/**
+ * Adds every project in a library file, skipping ones already in the library
+ * (same video, title and highlights). All-or-nothing: one transaction.
+ */
+export async function importLibrary(file: LibraryFile): Promise<LibraryImportResult> {
+  const user = await getCurrentUser();
+  const seen = new Set((await libraryProjects()).map(projectFingerprint));
+
+  const toCreate: ExportedProject[] = [];
+  for (const entry of file.projects) {
+    const fingerprint = projectFingerprint(entry);
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint); // also skips duplicates within the file
+    toCreate.push(entry);
+  }
+
+  await prisma.$transaction(
+    async (tx) => {
+      for (const entry of toCreate) {
+        await tx.videoProject.create({ data: importedProjectData(entry, user?.id ?? null) });
+      }
+    },
+    { timeout: 120_000 },
+  );
+
+  return { imported: toCreate.length, skipped: file.projects.length - toCreate.length };
 }
 
 /** Returns the project for editing, or null if missing / not permitted. */
@@ -204,6 +272,19 @@ export async function saveProject(id: string, input: SaveProjectInput): Promise<
   await requireEditableProject(id);
 
   const project = await prisma.$transaction(async (tx) => {
+    // Optimistic concurrency: claim the project only if nobody saved it since
+    // this editor's last load/save. Done as a conditional write so the check
+    // and the claim happen atomically under SQLite's write lock.
+    if (input.expectedUpdatedAt) {
+      const claimed = await tx.videoProject.updateMany({
+        where: { id, updatedAt: new Date(input.expectedUpdatedAt) },
+        data: { updatedAt: new Date() },
+      });
+      if (claimed.count === 0) {
+        throw new HttpError(409, "This project was changed in another window since you opened it.");
+      }
+    }
+
     const existing = await tx.highlight.findMany({ where: { projectId: id }, select: { id: true } });
     const existingIds = new Set(existing.map((h) => h.id));
     const keepIds = input.highlights.flatMap((h) => (h.id && existingIds.has(h.id) ? [h.id] : []));

@@ -1,6 +1,8 @@
 # HighlightFlow roadmap: safer saving, bookmarks and learning notes
 
-Agreed 2026-12-01 in a design interview ("grill-me"). Nothing below is built yet.
+Agreed 2026-12-01 in a design interview ("grill-me").
+
+**Status:** Phase 0 done (git). Phase 1 built on branch `phase-1/safety` (2026-12-01). Phases 2–4 not started.
 
 ## Goals and constraints
 

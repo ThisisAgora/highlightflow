@@ -10,10 +10,8 @@ import type { EditableHighlight } from "@/types";
 export const EXPORT_FORMAT = "highlightflow";
 export const EXPORT_VERSION = 1;
 
-export const exportFileSchema = z.object({
-  format: z.literal(EXPORT_FORMAT),
-  version: z.literal(EXPORT_VERSION),
-  exportedAt: z.string().optional(),
+/** One project's content — shared by project files and library files. */
+export const exportedProjectFields = {
   video: z.object({
     youtubeId: z.string().regex(/^[A-Za-z0-9_-]{11}$/, "Invalid YouTube video id"),
     title: z.string().max(200).nullish(),
@@ -22,11 +20,21 @@ export const exportFileSchema = z.object({
   }),
   project: z.object({ title: z.string().trim().min(1).max(200) }),
   highlights: z.array(highlightInputSchema).max(500),
+};
+
+export const exportFileSchema = z.object({
+  format: z.literal(EXPORT_FORMAT),
+  version: z.literal(EXPORT_VERSION),
+  exportedAt: z.string().optional(),
+  ...exportedProjectFields,
 });
+
+/** What's needed to recreate one project (an ExportFile without its header). */
+export type ExportedProject = Pick<ExportFile, "video" | "project" | "highlights">;
 
 export type ExportFile = z.infer<typeof exportFileSchema>;
 
-interface ExportSource {
+export interface ExportSource {
   title: string;
   youtubeId: string;
   videoTitle: string | null;
@@ -40,6 +48,12 @@ export function buildExportFile(source: ExportSource): ExportFile {
     format: EXPORT_FORMAT,
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
+    ...buildExportedProject(source),
+  };
+}
+
+export function buildExportedProject(source: ExportSource): ExportedProject {
+  return {
     video: {
       youtubeId: source.youtubeId,
       title: source.videoTitle,

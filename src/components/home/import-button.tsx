@@ -6,9 +6,12 @@ import { FileUp, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api-client";
+import { LIBRARY_FORMAT, type LibraryImportResult } from "@/lib/library-format";
 import type { ProjectDTO } from "@/types";
 
-/** Imports a `.highlights.json` file exported from HighlightFlow. */
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Imports a project (`.highlights.json`) or a whole-library backup exported from HighlightFlow. */
 export function ImportButton() {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -23,6 +26,16 @@ export function ImportButton() {
       } catch {
         throw new Error("That file isn't a HighlightFlow export.");
       }
+
+      if ((json as { format?: unknown } | null)?.format === LIBRARY_FORMAT) {
+        const result = await apiFetch<LibraryImportResult>("/api/library", { method: "POST", json });
+        toast.success(`Imported ${plural(result.imported, "project")}`, {
+          description: result.skipped ? `${plural(result.skipped, "project")} already in your library were skipped.` : undefined,
+        });
+        router.refresh();
+        return;
+      }
+
       const project = await apiFetch<ProjectDTO>("/api/projects/import", { method: "POST", json });
       toast.success(`Imported “${project.title}”`);
       router.push(`/project/${project.id}`);
@@ -46,9 +59,14 @@ export function ImportButton() {
           if (file) void onFile(file);
         }}
       />
-      <Button variant="outline" onClick={() => inputRef.current?.click()} disabled={busy}>
+      <Button
+        variant="outline"
+        onClick={() => inputRef.current?.click()}
+        disabled={busy}
+        title="Import a project file or a whole-library backup"
+      >
         {busy ? <Loader2 className="animate-spin" /> : <FileUp />}
-        Import highlights file
+        Import
       </Button>
     </>
   );

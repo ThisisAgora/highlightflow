@@ -11,6 +11,7 @@ directories:
 
 files:
   - main.cjs
+  - backups.cjs
   - package.json
   # The shell has no runtime dependencies; never bundle the dev node_modules.
   - "!**/node_modules/**/*"
