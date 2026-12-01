@@ -1,0 +1,63 @@
+// HighlightFlow data model.
+//
+// Only metadata and timestamps are stored. No video, audio, or caption content
+// is ever persisted — the original YouTube video remains the single source.
+//
+// Migrating to PostgreSQL: change `provider` to "postgresql", point DATABASE_URL
+// at your Postgres instance and run `npx prisma migrate dev`. Optionally convert
+// `Highlight.tags` to `String[]` (see note below).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model VideoProject {
+  /// Doubles as the edit capability until auth exists; the app sets it to a
+  /// 128-bit random token (src/server/tokens.ts). The default is a fallback.
+  id              String      @id @default(uuid())
+  /// Public, read-only identifier used in share links. Kept separate from `id`
+  /// so a share link never grants edit access. Also a random token.
+  shareId         String      @unique @default(uuid())
+  /// Reserved for authentication (Clerk / Auth.js). Null = unowned (MVP).
+  ownerId         String?
+  youtubeId       String
+  /// User-facing project title (defaults to the video title).
+  title           String?
+  /// Original video metadata from YouTube oEmbed / the IFrame player.
+  videoTitle      String?
+  channelName     String?
+  thumbnailUrl    String?
+  durationSeconds Int?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  highlights      Highlight[]
+
+  @@index([ownerId])
+  @@index([youtubeId])
+}
+
+model Highlight {
+  id        String       @id @default(cuid())
+  projectId String
+  title     String
+  /// Whole seconds from the start of the video.
+  startTime Int
+  endTime   Int
+  sortOrder Int
+  notes     String       @default("")
+  /// JSON-encoded string array (SQLite has no scalar lists).
+  /// On PostgreSQL this can become `String[]`.
+  tags      String       @default("[]")
+  /// "manual" | "ai" — lets AI-generated highlights be told apart later.
+  source    String       @default("manual")
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  project   VideoProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, sortOrder])
+}

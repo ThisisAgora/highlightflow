@@ -1,0 +1,50 @@
+# Windows installer for the HighlightFlow desktop app.
+# Build with: npm run desktop:build   →   release/HighlightFlow-Setup-<version>.exe
+appId: com.highlightflow.desktop
+productName: HighlightFlow
+copyright: Copyright © 2026 HighlightFlow
+
+directories:
+  app: electron # two-package.json layout: only the shell goes into app.asar
+  output: release
+  buildResources: build
+
+files:
+  - main.cjs
+  - package.json
+  # The shell has no runtime dependencies; never bundle the dev node_modules.
+  - "!**/node_modules/**/*"
+
+extraResources:
+  # Self-contained Next.js server (next build with output: "standalone").
+  # Its node_modules are copied by build/after-pack.cjs (electron-builder skips them here).
+  - from: .next/standalone
+    to: server
+    filter:
+      - "**/*"
+      - "!.env"
+      - "!.env.*"
+      - "!prisma/*.db"
+      - "!prisma/*.db-journal"
+  - from: .next/static
+    to: server/.next/static
+  # SQL migrations applied to the user's database on startup
+  - from: prisma/migrations
+    to: migrations
+
+npmRebuild: false
+afterPack: build/after-pack.cjs
+
+win:
+  target: [nsis]
+  icon: build/icon.png
+  artifactName: HighlightFlow-Setup-${version}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: HighlightFlow
+  deleteAppDataOnUninstall: false
