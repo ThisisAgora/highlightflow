@@ -1,7 +1,7 @@
 {
   "name": "highlightflow",
   "productName": "HighlightFlow",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Virtual highlight reels for YouTube videos. Stores timestamps only.",
   "author": "HighlightFlow",
   "license": "UNLICENSED",

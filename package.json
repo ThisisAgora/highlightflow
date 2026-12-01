@@ -1,6 +1,6 @@
 {
   "name": "highlightflow",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Bookmark-based highlight reels for YouTube videos. Stores timestamps only — never video content.",
   "scripts": {

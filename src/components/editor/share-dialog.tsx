@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Copy, Download, ExternalLink, FileText, Lock } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, FileText, Lock, NotebookText } from "lucide-react";
+import { markdownFileName, projectToMarkdown } from "@/lib/markdown-export";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -74,6 +75,21 @@ export function ShareDialog({ open, onOpenChange, showLink, shareId, ...source }
     downloadTextFile(exportFileName(source.title), JSON.stringify(buildExportFile(source), null, 2));
   };
 
+  const exportMarkdown = () => {
+    const markdown = projectToMarkdown({
+      title: source.title,
+      description: source.description,
+      video: {
+        youtubeId: source.youtubeId,
+        title: source.videoTitle,
+        channelName: source.channelName,
+        notes: source.videoNotes,
+      },
+      moments: source.highlights,
+    });
+    downloadTextFile(markdownFileName(source.title), markdown, "text/markdown");
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -132,6 +148,21 @@ export function ShareDialog({ open, onOpenChange, showLink, shareId, ...source }
               <span className="block text-sm font-medium">{copied === "list" ? "Copied!" : "Copy timestamp list"}</span>
               <span className="block text-xs text-muted-foreground">
                 Plain text with clickable YouTube links, for email or chat.
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={exportMarkdown}
+            disabled={empty && !source.videoNotes.trim() && !source.description.trim()}
+            className="flex items-start gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-50 sm:col-span-2"
+          >
+            <NotebookText className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            <span>
+              <span className="block text-sm font-medium">Export notes (.md)</span>
+              <span className="block text-xs text-muted-foreground">
+                A Markdown file with your video notes and every highlight&apos;s notes, with timestamped YouTube links.
+                Opens in OneNote, Notion, Obsidian or Word.
               </span>
             </span>
           </button>

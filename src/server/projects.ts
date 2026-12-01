@@ -4,6 +4,8 @@ import type {
   EditableHighlight,
   HighlightDTO,
   HighlightSource,
+  LibraryMomentDTO,
+  LibraryVideoDTO,
   ProjectDTO,
   ProjectSummaryDTO,
   PublicProjectDTO,
@@ -512,6 +514,39 @@ async function collectionsHolding(tx: Tx, momentId: string): Promise<string[]> {
 
 async function touchCollections(tx: Tx, ids: readonly string[]) {
   if (ids.length) await tx.collection.updateMany({ where: { id: { in: [...ids] } }, data: { updatedAt: new Date() } });
+}
+
+/**
+ * Everything for the Library view: every moment (newest first) with its video,
+ * tags and the projects that hold it, plus every video with its notes.
+ */
+export async function getLibraryView(): Promise<{ moments: LibraryMomentDTO[]; videos: LibraryVideoDTO[] }> {
+  const user = await getCurrentUser();
+  const [moments, videos] = await Promise.all([
+    prisma.moment.findMany({
+      orderBy: [{ createdAt: "desc" }, { startTime: "asc" }],
+      take: 10_000,
+      include: {
+        ...momentInclude,
+        video: { select: { youtubeId: true } },
+        collections: {
+          where: { collection: { ownerId: user?.id ?? null } },
+          include: { collection: { select: { id: true, title: true } } },
+        },
+      },
+    }),
+    prisma.video.findMany({ orderBy: { title: "asc" } }),
+  ]);
+  return {
+    moments: moments.map((m) => ({
+      ...toEditableHighlight(m),
+      youtubeId: m.video.youtubeId,
+      projects: m.collections.map((c) => ({ id: c.collection.id, title: c.collection.title })),
+      createdAt: m.createdAt.toISOString(),
+      updatedAt: m.updatedAt.toISOString(),
+    })),
+    videos: videos.map((v) => ({ youtubeId: v.youtubeId, title: v.title, channelName: v.channelName, notes: v.notes })),
+  };
 }
 
 /** Every tag in the library with how many moments use it, most used first — for suggestions. */

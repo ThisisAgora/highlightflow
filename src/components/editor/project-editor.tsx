@@ -51,6 +51,18 @@ export function ProjectEditor({ project, desktop = false }: { project: ProjectDT
     if (d > 0) dispatch({ type: "setDuration", durationSeconds: d });
   }, [player.duration]);
 
+  // Arriving from the Library with ?t=754 (seconds): jump there once the player is ready.
+  const startAt = useRef<number | null>(null);
+  useEffect(() => {
+    const t = Number(new URLSearchParams(window.location.search).get("t"));
+    startAt.current = Number.isFinite(t) && t > 0 ? t : null;
+  }, []);
+  useEffect(() => {
+    if (!player.ready || startAt.current === null) return;
+    controls.seekTo(startAt.current);
+    startAt.current = null;
+  }, [player.ready, controls]);
+
   // Keep an active reel in sync with edits (reorder, retime, delete).
   const { sync } = playback;
   useEffect(() => sync(highlights), [highlights, sync]);

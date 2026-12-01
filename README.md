@@ -139,8 +139,17 @@ npm start
    End field to turn a clip into a bookmark.
    The **Notebook** under the player holds notes on the whole video (shared by
    every project on it) and a description of this project.
-4. **Play Highlights** plays every clip in order; ▶ on a card plays one clip.
-5. **Share** gives a read-only link: `/highlight/project/<shareId>`.
+4. **Library** (home page button, or File → Library in the desktop app,
+   `Ctrl+Shift+L`) lists every moment across all your videos. Filter by text,
+   tag (click several to require them all), video and date added, and sort
+   newest first or by video. Clicking a time opens the moment's project at that
+   point; ↗ opens it on YouTube. **Export notes (.md)** saves what's shown as
+   Markdown.
+5. **Export notes (.md)** in a project's Share/Export dialog saves that project
+   as Markdown: video notes, then each highlight with a timestamped YouTube link,
+   its tags and notes. Times inside notes become links too.
+6. **Play Highlights** plays every clip in order; ▶ on a card plays one clip.
+7. **Share** gives a read-only link: `/highlight/project/<shareId>`.
 
 Changes autosave about a second after you stop editing. **Save Project** (or `Ctrl/⌘+S`) saves immediately.
 

@@ -1,4 +1,6 @@
-import { Bookmark, Play, Share2 } from "lucide-react";
+import Link from "next/link";
+import { Bookmark, Library, Play, Share2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { ExportLibraryButton } from "@/components/home/export-library-button";
 import { ImportButton } from "@/components/home/import-button";
 import { NewProjectForm } from "@/components/home/new-project-form";
@@ -41,6 +43,14 @@ export default async function HomePage() {
       <header className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 lg:px-6">
         <Logo />
         <div className="flex items-center gap-2">
+          {projects.length > 0 && (
+            <Button variant="ghost" asChild>
+              <Link href="/library" title="Every moment across all your videos, with filters">
+                <Library />
+                Library
+              </Link>
+            </Button>
+          )}
           {projects.length > 0 && <ExportLibraryButton />}
           <ImportButton />
         </div>
@@ -85,7 +95,7 @@ export default async function HomePage() {
         {projects.length > 0 && (
           <section className={compact ? "mt-10" : "mt-20"} aria-labelledby="library-heading">
             <h2 id="library-heading" className="mb-4 text-sm font-semibold text-muted-foreground">
-              {desktop ? `Your library · ${projects.length}` : "Recent projects"}
+              {desktop ? `Your projects · ${projects.length}` : "Recent projects"}
             </h2>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               {projects.map((project) => (

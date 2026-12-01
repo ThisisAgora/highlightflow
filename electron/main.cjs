@@ -397,12 +397,12 @@ function createWindow() {
   return win;
 }
 
-/** File → Library: save first, then go home. */
-async function openLibrary() {
+/** File → Projects / Library: save first, then go to that page. */
+async function openPage(pathname) {
   const win = mainWindow;
   if (!win || !baseUrl) return;
   await flushRenderer(win);
-  await win.loadURL(baseUrl).catch(() => {}); // a "Stay" answer to the unsaved-changes prompt rejects
+  await win.loadURL(`${baseUrl}${pathname}`).catch(() => {}); // a "Stay" answer to the unsaved-changes prompt rejects
 }
 
 function buildMenu() {
@@ -410,7 +410,8 @@ function buildMenu() {
     {
       label: "File",
       submenu: [
-        { label: "Library", accelerator: "CmdOrCtrl+Shift+L", click: () => void openLibrary() },
+        { label: "Projects", accelerator: "CmdOrCtrl+Shift+P", click: () => void openPage("/") },
+        { label: "Library (all moments)", accelerator: "CmdOrCtrl+Shift+L", click: () => void openPage("/library") },
         { type: "separator" },
         { label: "Back Up Now", click: () => void backUpNow() },
         { label: "Restore from Backup…", click: () => void restoreFromBackup() },

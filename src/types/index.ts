@@ -50,6 +50,23 @@ export interface PublicProjectDTO extends ProjectBase {
   highlights: EditableHighlight[];
 }
 
+/** A moment as listed in the Library view: with its video and the projects holding it. */
+export interface LibraryMomentDTO extends EditableHighlight {
+  youtubeId: string;
+  /** Projects (collections) this moment is in — empty for a loose moment. */
+  projects: { id: string; title: string }[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A video in the library, with its notes. */
+export interface LibraryVideoDTO {
+  youtubeId: string;
+  title: string | null;
+  channelName: string | null;
+  notes: string;
+}
+
 export interface ProjectSummaryDTO extends ProjectBase {
   id: string;
   highlightCount: number;

@@ -2,12 +2,14 @@
 
 Agreed 2026-12-01 in a design interview ("grill-me").
 
-**Status:** Phases 0–2 done and merged (2026-12-01). Phase 3 built on branch `phase-3/notes` (2026-12-01, app version 0.3.0). Phase 4 not started.
+**Status:** Phases 0–3 done and merged (2026-12-01). Phase 4 built on branch `phase-4/library-view` (2026-12-01, app version 0.4.0). That completes the agreed roadmap; see "Deferred" for what's next.
 
 Notes for later phases:
 - Tags on a moment are listed alphabetically (the old JSON lists kept typing order).
 - The "pause while I write a bookmark note" choice is remembered per computer (browser storage), not in the library.
 - Video notes are saved with whichever project is open; two projects on the same video open at once would overwrite each other's video notes (last save wins).
+- The Library view loads up to 10,000 moments at once and filters in the browser. Fine for one person; page it on the server if a library grows far beyond that.
+- Library date filters use the date a moment was added (created), not last edited.
 
 ## Goals and constraints
 
