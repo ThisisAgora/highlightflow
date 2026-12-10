@@ -39,11 +39,15 @@ afterPack: build/after-pack.cjs
 win:
   target: [nsis]
   icon: build/icon.png
-  artifactName: HighlightFlow-Setup-${version}.${ext}
+  # Fixed name so .../releases/latest/download/HighlightFlow-Setup.exe always
+  # points at the newest release. The version is in the file's properties.
+  artifactName: HighlightFlow-Setup.${ext}
 
 nsis:
   oneClick: false
-  perMachine: false
+  # Installs to C:\Program Files\HighlightFlow for all users (asks for admin).
+  # Each user's library still lives in %APPDATA%\HighlightFlow.
+  perMachine: true
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true

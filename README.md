@@ -20,8 +20,12 @@ from YouTube.
 
 ### Install
 
-Run `release/HighlightFlow-Setup-0.1.0.exe`. It installs per-user (no admin
-needed) and adds Start-menu and desktop shortcuts.
+Download **HighlightFlow-Setup.exe** from the latest release on this repo's
+**Releases** page (`/releases/latest/download/HighlightFlow-Setup.exe` always
+points at the newest one) and run it. It installs to
+`C:\Program Files\HighlightFlow` for all users (Windows asks for admin
+approval) and adds Start-menu and desktop shortcuts. Installing a newer version
+over an older one keeps your data.
 
 > The installer isn't code-signed, so Windows SmartScreen may say "Windows
 > protected your PC". Click **More info → Run anyway**. Signing requires a
@@ -70,8 +74,18 @@ clips, while the window is minimized or covered.
 npm install
 npx prisma migrate dev     # dev database (prisma/dev.db)
 npm run desktop            # Electron window running `next dev` (hot reload)
-npm run desktop:build      # → release/HighlightFlow-Setup-<version>.exe
+npm run desktop:build      # → release/HighlightFlow-Setup.exe
 ```
+
+### Publishing a release
+
+GitHub Actions (`.github/workflows/release.yml`) builds the installer and
+publishes it as a GitHub Release whenever a `v*` tag is pushed:
+
+1. Bump `version` in `electron/package.json` and `package.json` (e.g. `0.5.0`).
+2. Commit, then `git tag v0.5.0` and `git push origin main v0.5.0`.
+
+The tag must match `electron/package.json`, or the build stops.
 
 After a schema change, run `npx prisma migrate dev --name <change>`. The new
 migration folder is shipped automatically, and every installed copy applies it
